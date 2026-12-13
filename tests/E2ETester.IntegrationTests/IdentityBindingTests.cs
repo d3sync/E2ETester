@@ -16,6 +16,17 @@ internal static class IdentityBindingTests
         var claimQuery = new QueryDefinition { Sql="SELECT @id AS result", Parameters=[new() { Name="id",Type=ParameterType.Int64,Value="{{identity.cloud-user.accountKey}}" }] };
         var claimDb = Path.Combine(directory, "claim.db");
         using (var db = new SqliteConnection("Data Source="+claimDb)) db.Open();
+        var legacy = PackageJson.Import("""
+            {"schemaVersion":"1.8","id":"legacy","title":"Legacy",
+             "cases":[{"id":"read","title":"Read","request":{"url":"/read"}}],
+             "queries":[{"id":"saved","connectionRef":"local-db","provider":"sqlite","sql":"SELECT @id AS result",
+                         "parameters":[{"name":"id","value":"{{identity.cloud-user.accountKey}}"}]}]}
+            """);
+        check(legacy.SchemaVersion=="1.8" && RunData.Warnings(legacy).Single().Contains("1.9"),
+            "Legacy packages with unused identity query templates still import with a compatibility warning");
+        await reject(()=>new DatabaseQueries(new DatabaseExecutor()).ExecuteAsync(legacy.Queries.Single(),
+            new("local-db",DatabaseProvider.Sqlite,"Data Source="+claimDb),default,run:new TestRun { Package=legacy },identity:Identity),
+            "Legacy query templates cannot resolve identity claims before schema 1.9");
         var claimResult = await new DatabaseQueries(new DatabaseExecutor()).ExecuteAsync(claimQuery,
             new("local-db",DatabaseProvider.Sqlite,"Data Source="+claimDb),default,run:queryRun,identity:Identity);
         check(claimResult.Result.Rows.Single()["result"].GetInt32()==42 && claimResult.Query.Parameters[0].Value=="42","JWT claims bind to typed saved query parameters");

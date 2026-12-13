@@ -1,4 +1,4 @@
-# Implementation status — 0.9.0
+# Implementation status — 0.9.1
 
 [OpenSearch](opensearch.md) supports connection testing, reviewed document creation, verification and exact-ID recovery. Saved searches support hit selection, typed fixture bindings, aggregation pointers and bounded polling with per-poll evidence. See the [acceptance coverage](plan/features/F11-opensearch.md).
 

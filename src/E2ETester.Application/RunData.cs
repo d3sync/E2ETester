@@ -69,15 +69,18 @@ public sealed class RunData(TestRun run, DatabaseQueries queries, IReadOnlyList<
         (package.Data ?? []).Where(d => d.SearchId==null && d.Select == "first" && !Regex.IsMatch(package.Queries.Single(q => q.Id == d.QueryId).Sql, @"\border\s+by\b", RegexOptions.IgnoreCase))
             .Select(d => $"Add ORDER BY to query '{d.QueryId}' for a deterministic first row.")
             .Concat((package.Data ?? []).Where(d=>d.SearchId!=null && d.Select=="first" && !Search(package,d).Body.TryGetProperty("sort",out _))
-                .Select(d=>$"Add a sort to search '{d.SearchId}' for a deterministic first hit."));
+                .Select(d=>$"Add a sort to search '{d.SearchId}' for a deterministic first hit."))
+            .Concat(package.Queries.Where(q => package.SchemaVersion != "1.9" &&
+                    Parameters(q).Any(v => v.StartsWith("{{identity.", StringComparison.Ordinal)))
+                .Select(q => $"Query '{q.Id}' requires package schema 1.9 to resolve identity parameters."));
 
     public static void Validate(TestPackage package)
     {
         var definitions = package.Data ?? [];
         var values = package.Cases.SelectMany(c => Values(package, c)).Concat(package.Queries.SelectMany(Parameters)).Concat((package.Searches ?? []).SelectMany(s=>SearchReads.Values(s.Body))).ToArray();
-        if (package.SchemaVersion != "1.9" && (package.Data is not null || values.Any(v => v.Contains("{{data.")) ||
-            package.Queries.SelectMany(Parameters).Any(v => v.Contains("{{identity."))))
-            throw new InvalidDataException("Run data and identity query parameters require package schema 1.9.");
+        // Legacy packages can carry unused query templates. DatabaseQueries gates claim resolution at execution.
+        if (package.SchemaVersion != "1.9" && (package.Data is not null || values.Any(v => v.Contains("{{data."))))
+            throw new InvalidDataException("Run data requires package schema 1.9.");
         if (package.SchemaVersion != "1.9") return;
         if (definitions.Count > 1000) throw new InvalidDataException("A package supports up to 1,000 data entries.");
         if (definitions.Select(d => d.Id).Distinct().Count() != definitions.Count) throw new InvalidDataException("Duplicate data id.");

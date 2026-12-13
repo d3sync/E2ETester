@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.9.1
+
+- Restored import of older packages with unused identity placeholders in saved queries. Validation warns when a query needs schema 1.9 to resolve claims. Existing package and report formats are unchanged.
+
 ## 0.9.0
 
 ### Run data
