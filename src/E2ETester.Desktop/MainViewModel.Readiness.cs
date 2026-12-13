@@ -98,6 +98,33 @@ public sealed partial class MainViewModel
         }
         if (editor is null) { Publish("Info", "Select a case", null, null, null, ["Select a case"], authLabel, auth, authPrimary); return; }
 
+        foreach (var seedId in editor.Baseline.Seeds ?? [])
+        {
+            var seed = package.Seeds?.FirstOrDefault(s => s.Id == seedId);
+            var seedState = run == null ? null : SeedPlans.Latest(run,seedId)?.State;
+            if (seedState is "uncertain" or "conflict" or "pending" or "verification_failed" or "leftovers" or "cleaning" or "verifying")
+                Block($"Seed {seedId} · {seedState}", "Review cleanup", Command(()=>RestoreChangesAsync(true)));
+            else if (seedState != "applied") Block($"Needs: seed {seed?.Title ?? seedId} · {seedState ?? "not applied"}", "Review and apply", OpenSeeds);
+        }
+        foreach (var id in RunData.Dependencies(run?.Package ?? package, RunData.Needs(run?.Package ?? package, editor.ExecutionBaseline())).Reverse())
+        {
+            var entry = run?.Data?.LastOrDefault(r => r.Id == id);
+            if (entry?.State == "resolved") continue;
+            var reason = entry?.Reason;
+            if (string.IsNullOrEmpty(reason) && package.Data?.FirstOrDefault(d => d.Id == id) is {} definition &&
+                Database.Queries.FirstOrDefault(q => q.Id == definition.QueryId) is {} query &&
+                !Database.Connections.Any(c => c.Alias == query.ConnectionRef && c.Provider == query.Provider && !string.IsNullOrWhiteSpace(c.ConnectionString)))
+                reason = $"Connect '{query.ConnectionRef}'.";
+            if (package.Data?.FirstOrDefault(d=>d.Id==id)?.SearchId is {} searchId &&
+                package.Searches?.FirstOrDefault(s=>s.Id==searchId) is {} search && !SearchProfiles.ContainsKey(search.ConnectionRef))
+            {
+                Block($"{id} · Connect '{search.ConnectionRef}'", "Connect", Command(()=>SearchSetupAsync(search.ConnectionRef)));
+                continue;
+            }
+            var connect = reason?.StartsWith("Connect ") == true && package.Data?.Any(d=>d.Id==id && d.SearchId!=null)!=true;
+            Block($"{id} · {(string.IsNullOrEmpty(reason) ? "Resolve run data" : reason)}",
+                connect ? "Connect" : entry?.State is "stale" or "blocked" ? "Reload…" : "Run data", connect ? OpenDatabase : OpenData);
+        }
         // Preparation scope (mirrors EnsurePreparationScope / EnsurePreparationReady).
         if (preparationRecoveryUnreadable) Block(PreparationStatus);
         else if (preparations.Any(p => p.Status == "pending")) Block("Needs: Restore changes · a preparation is still pending", "Restore changes", RestorePreparation);
@@ -137,7 +164,7 @@ public sealed partial class MainViewModel
             {
                 try
                 {
-                    var resolved = IdentityBindings.ResolveAsync(plan, alias => Task.FromResult(Identities.SingleOrDefault(i => i.Alias == alias)?.Session ?? throw new InvalidOperationException($"Sign in as source identity '{alias}' first."))).GetAwaiter().GetResult();
+                    var resolved = IdentityBindings.ResolveAsync(plan, alias => Task.FromResult(Identities.SingleOrDefault(i => i.Alias == alias)?.Session ?? throw new InvalidOperationException($"Sign in as source identity '{alias}' first.")),run).GetAwaiter().GetResult();
                     if (identity is not null && PermissionIdentity.Matches(resolved, session, identity.BrowserSession?.Identity.ExpiresAt ?? identity.ExpiresAt)) notes.Add($"Permissions ready · {resolved.JwtClaim} = {resolved.ValueJson}");
                     else Block($"Needs: a JWT with {resolved.JwtClaim} = {resolved.ValueJson} · Prepare, then sign in again", "Prepare…", PrepareCase);
                 }
@@ -147,10 +174,18 @@ public sealed partial class MainViewModel
             {
                 var entry = preparations.LastOrDefault(p => p.Status == "applied" && p.PackageId == package.Id && p.CaseId == editor.Baseline.Id && p.BaseUrl == BaseUrl);
                 if (entry is null) Block("Needs: Prepare before sending this case", "Prepare…", PrepareCase);
-                else if (PackageJson.Write(plan with { ValueJson = entry.Plan.ValueJson }) != PackageJson.Write(entry.Plan)) Block("Preparation configuration changed · Restore changes, then Prepare again", "Restore changes", RestorePreparation);
+
                 else
                 {
-                    try { CheckPreparedIdentity(entry, session); notes.Add("Preparation applied"); }
+                    try
+                    {
+                        var key = IdentityBindings.KeyBinding(plan) is {} binding
+                            ? IdentityBindings.Claim(Identities.Single(i => i.Alias == binding.Alias).Session, binding.Claim).GetRawText() : plan.KeyJson;
+                        if (!RunData.MatchesPreparation(plan with { KeyJson = key }, entry.Plan, run))
+                            Block("Preparation configuration changed · Restore changes, then Prepare again", "Restore changes", RestorePreparation);
+                        else { CheckPreparedIdentity(entry, session); notes.Add("Preparation applied"); }
+                    }
+                    catch (InvalidDataException ex) { Block(ex.Message, "Run data", OpenData); }
                     catch (InvalidOperationException ex) { Block(ex.Message, "Sign in with Swagger", OpenSwagger); }
                 }
             }
@@ -172,8 +207,8 @@ public sealed partial class MainViewModel
         else if (RunAnyway) notes.Add("Run anyway · prerequisites bypassed for this request");
 
         // After a send: required database checks stay INCONCLUSIVE until verified.
-        if (SelectedAttempt is { DatabasePlans.Count: > 0, DatabaseEvidence.Count: 0 } && VerifyDatabase?.CanExecute(null) == true)
-            Advise("Database checks not verified yet · the result stays INCONCLUSIVE until you verify", "Verify database", VerifyDatabase);
+        if ((SelectedAttempt is { DatabasePlans.Count: > 0, DatabaseEvidence.Count: 0 } or { SearchPlans.Count: > 0, SearchEvidence: null }) && VerifyDatabase?.CanExecute(null) == true)
+            Advise("Checks not verified yet · the result stays INCONCLUSIVE until you verify", "Verify checks", VerifyDatabase);
 
         var ready = editor.Baseline.Kind == TestStepKind.SwaggerAuthentication ? "ready to complete the sign-in step" : "ready to send";
         var text = state switch

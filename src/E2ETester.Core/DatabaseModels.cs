@@ -7,7 +7,7 @@ public enum ParameterType { String, Int64, Decimal, Boolean, Guid, DateTimeOffse
 public enum DatabaseCheckKind { RowCount, ScalarEquals, ScalarNotEquals, ScalarGreaterThan, ScalarLessThan, RowExists, RowAbsent }
 
 // Connection strings are local, memory-only inputs and must never enter portable packages or evidence.
-public sealed record DatabaseConnectionProfile(string Alias, DatabaseProvider Provider, string ConnectionString, bool ReadOnlyCredentialsConfirmed = false);
+public sealed record DatabaseConnectionProfile(string Alias, DatabaseProvider Provider, string ConnectionString, bool ReadOnlyCredentialsConfirmed = false, bool AllowSeeding = false);
 public sealed record QueryParameter
 {
     public string Name { get; set; } = "id";

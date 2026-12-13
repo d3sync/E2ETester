@@ -29,6 +29,8 @@ internal static class DatabaseTests
         }
         var profile = new DatabaseConnectionProfile("fixture-db", DatabaseProvider.Sqlite, connectionString);
         var executor = new DatabaseExecutor(); var queries = new DatabaseQueries(executor);
+        await RunDataTests.Typed(profile, check);
+        await SeedTests.Run(profile, check);
         check((await executor.TestConnectionAsync(profile, default)).ErrorCode is null, "SQLite connectivity probe opens the existing database");
         var badProbe = await executor.TestConnectionAsync(profile with { ConnectionString = "invalid-secret-setting=private-sentinel" }, default);
         check(badProbe.ErrorCode == "connection_failed" && !badProbe.Error!.Contains("private-sentinel"), "connection diagnostics identify failure without leaking settings");

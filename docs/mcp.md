@@ -1,5 +1,46 @@
 # MCP host
 
+## Saved OpenSearch reads
+
+Use a read-only account in `searchConnections`. Enable `allowSavedSearches` and copy the exact approved definitions from the package's `searches` into `savedSearches`. Approval covers the alias, index, body, timeout and hit limit. Seeding permissions and `--allow-seeding` are unnecessary.
+
+Call `run_saved_search` with `runId` and `searchId` to inspect hits, exact total and aggregations. The tool resolves named data inputs for active runs. Use `resolve_data`, `list_data` and `select_data_row` for fixtures. For post-request checks call `verify_database` with `runId` and `attemptId`. It verifies both SQL and OpenSearch plans and preserves every poll in the report. The CLI runs these checks automatically. See [the read-only example](../samples/generic/opensearch-read.jsee).
+
+## OpenSearch seeds
+
+Use the same `validate_package`, `list_seeds`, `preview_seed`, `apply_seed` and `cleanup_seeds` flow described below. Host `allowSeeding`, a matching entry in `approvedSeeds` and local permissions on the named search connection are all required. The CLI additionally requires `--allow-seeding`. The [connection guide](opensearch.md) describes TLS, credentials and index permissions. Keep the host configuration private.
+
+## Database seeds
+
+Use `validate_package` or `list_seeds` to inspect fingerprints. Review the actual definitions, connection and any saved queries before editing the local host file. Windows hosts must set `allowSeeding` both globally and on the writable database alias, then list each reviewed hash in `approvedSeeds`. Default access is off. `protectedHosts` lists blocked server names. Checks and output queries also require `allowSavedQueries` and exact `savedQueries` entries.
+
+```json
+{
+  "allowSeeding": true,
+  "approvedSeeds": [],
+  "protectedHosts": [],
+  "databases": [
+    {"alias":"demo-sqlite","provider":"sqlite","connectionEnvironmentVariable":"DEMO_SEED_DB","allowSeeding":true}
+  ]
+}
+```
+
+Merge these settings with the workspace, HTTP and URL permissions in your host configuration. The empty approval list denies every seed. Supply the connection through the environment only.
+
+1. Call `preview_seed` with `runId` and `seedId`. Inspect the resolved steps and the local destination.
+2. Call `apply_seed` with the same arguments and a fresh UUID `operationId`. Reuse that UUID to retrieve a lost response. Check the current state via `list_seeds` before dispatch.
+3. Run the case. `finish_run` restores automatic changes. `cleanup_seeds` and `restore_environment` explicitly restore pending changes together, including preparations. Reconcile conflicts first.
+4. For CLI runs add `--allow-seeding` to `run` with the same approvals. Supply `--data entry=column:value` for choices needed by seed parameters. The CLI resolves them before applying the seed. It attempts cleanup even for manual seeds, after each applicable case or at exit for run scope. A blocked or incomplete run returns 2. See [recovery](seeding.md).
+
+## Run data
+
+Use [schema 1.9](run-data.md). The host checks the entire saved query against the allowlist. Configure a restricted read-only database account for each alias. Starting a run resolves entries marked `runStart`. Preparing a case resolves its dependencies.
+
+- `resolve_data` takes `runId`, optional `ids` and optional `reload`. Reloading invalidates earlier prepared previews.
+- `list_data` takes `runId` and returns current states, reasons, revisions and selected values. Pending choices include candidate rows.
+- `select_data_row` takes `runId`, `entryId` and either a zero-based `rowIndex` or `keys` such as `{"id":"2"}`. One row must match.
+
+
 The official MCP C# SDK provides a local stdio host. It uses the same request, assertion, database and journal services as WPF. Use a separate workspace or close the desktop before opening its workspace; the OS lock permits one owning process.
 
 Copy `samples/mcp-config.example.json` to a local configuration outside source control. Set an absolute workspace path and explicit allowed HTTP(S) base URLs. An allowed `/api/` root permits only that origin and path subtree. Ambiguous encoded path separators are rejected. Host-header overrides, redirect following, custom proxies and client certificates are desktop-only; MCP requires explicit cases so every destination is checked.

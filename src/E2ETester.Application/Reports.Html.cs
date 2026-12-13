@@ -17,6 +17,10 @@ public static partial class Reports
         output.Append($"<span><strong>{report.Summary.ExecutedCases}/{report.Summary.TotalCases}</strong> cases tested</span><span><strong>{report.Summary.Attempts}</strong> attempts</span><span><strong>{report.Summary.TotalCases - report.Summary.ExecutedCases}</strong> untested</span></div>");
         output.Append("<p><small>Run ").Append(E(report.ReportId)).Append(" · Started ").Append(E(report.Run.StartedAt.ToString("u"))).Append(" · Exported ").Append(E(report.ExportedAt.ToString("u"))).Append("</small></p></header>");
         if (report.Summary.HadFailures) output.Append("<p class=\"notice\">Historical failures are present. A later passing attempt does not erase earlier failed evidence.</p>");
+        foreach (var seed in report.Run.SeedEvents ?? [])
+            output.Append("<details><summary>").Append(E($"Seed · {seed.Title} · {seed.Tag} · {seed.State} · {seed.Message}")).Append("</summary><pre>").Append(E(PackageJson.Write(seed))).Append("</pre></details>");
+        foreach (var entry in report.Run.Data ?? [])
+            output.Append("<p>Run data · ").Append(E($"{entry.Id} r{entry.Revision} · {entry.State} {entry.Reason} · row {entry.RowIndex}")).Append("</p>");
         output.Append("<p class=\"muted\">").Append(E(report.Redactions)).Append(" Latest attempt per case determines coverage. Its latest current manual assessment takes precedence; automated evidence is retained. Missing tests remain incomplete.</p><h2>Test case summary</h2><div class=\"card\"><table><thead><tr><th>Case</th><th>Result</th><th>Lifecycle</th><th>Manual assessment</th></tr></thead><tbody>");
         var caseNumber = 0;
         foreach (var c in report.Coverage)
@@ -36,6 +40,8 @@ public static partial class Reports
         {
             var attempt = report.Run.Attempts[i];
             output.Append("<article><h3>").Append(i + 1).Append(". ").Append(E(attempt.CaseTitle)).Append("</h3>"); Badge(attempt.Verdict);
+            foreach (var pair in attempt.DataSources ?? [])
+                output.Append("<p>").Append(E($"Run data · {pair.Key} r{pair.Value}")).Append("</p>");
             output.Append(" <small>").Append(E(attempt.State.ToString())).Append(" · ").Append(E(attempt.StartedAt.ToString("u"))).Append(" · Identity: ").Append(E(attempt.IdentityAlias)).Append("</small><p>").Append(E(attempt.Request.Method)).Append(" ").Append(E(attempt.EffectiveUrl)).Append("</p>");
             if (attempt.VerifiedIdentity is { } identity) output.Append("<p class=\"muted\">Verified subject: ").Append(E(identity.Subject)).Append(" · Issuer: ").Append(E(identity.Issuer)).Append(" · Source: ").Append(E(identity.Source)).Append("</p>");
             if (attempt.Response is { } response)
@@ -56,6 +62,8 @@ public static partial class Reports
             Detail("Changes from original", PackageJson.Write(attempt.Changes));
             if (attempt.Response is not null) { Detail("Response body (" + attempt.Response.BodyEncoding + ")", attempt.Response.Body); Detail("Transport and redirects", PackageJson.Write(new { attempt.Response.HttpVersion, attempt.Response.Redirects, attempt.CaptureSources })); Detail("Response headers", PackageJson.Write(attempt.Response.Headers)); }
             if (attempt.Fixture is not null) Detail("Selected database fixture", PackageJson.Write(attempt.Fixture));
+            if (attempt.SearchEvidence != null)
+                output.Append("<details><summary>OpenSearch evidence</summary><pre>").Append(E(PackageJson.Write(attempt.SearchEvidence))).Append("</pre></details>");
             foreach (var evidence in attempt.DatabaseEvidence)
             {
                 output.Append("<h4>Database: ").Append(E(evidence.Query.Title)).Append(" · ").Append(E(evidence.Purpose)).Append("</h4>");

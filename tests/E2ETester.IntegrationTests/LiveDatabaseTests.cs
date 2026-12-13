@@ -91,6 +91,8 @@ internal static class LiveDatabaseTests
             await Preparations.RestoreAsync(recovery, target, () => Task.CompletedTask, default);
             check(await target.ReadAsync(preparation, default) == "null", $"{provider}: preparation restores the original NULL");
             var queries = new DatabaseQueries(new DatabaseExecutor());
+            await RunDataTests.Typed(profile, check);
+            await SeedTests.Run(writable, check);
             var query = new QueryDefinition { Id = "live-fixtures", ConnectionRef = "live-db", Provider = provider, Sql = "SELECT id, name, note, password FROM fixture ORDER BY id" };
             void Verify(bool condition, string name) => check(condition, $"{provider}: {name}");
             var evidence = await queries.ExecuteAsync(query, profile, default);
@@ -143,7 +145,7 @@ internal static class LiveDatabaseTests
             var slow = query with { Sql = slowSql, TimeoutSeconds = 1 };
             var clock = Stopwatch.StartNew();
             var timeout = await queries.ExecuteAsync(slow, profile, default);
-            Verify(timeout.Result.ErrorCode == "timeout" && clock.Elapsed < TimeSpan.FromSeconds(10), "active query deadline stops work");
+            Verify(timeout.Result.ErrorCode == "timeout" && clock.Elapsed < TimeSpan.FromSeconds(10), $"active query deadline stops work ({timeout.Result.ErrorCode ?? "no error"}, {clock.ElapsedMilliseconds} ms)");
             using (var cancellation = new CancellationTokenSource(TimeSpan.FromMilliseconds(500)))
             {
                 var cancelled = await queries.ExecuteAsync(slow with { TimeoutSeconds = 30 }, profile, cancellation.Token);

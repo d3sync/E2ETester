@@ -18,6 +18,10 @@ public static partial class Reports
         string Preview(string value) => value.Length <= 8192 ? value : value[..8192] + "\n[Preview shortened. Complete data is in the full ZIP.]";
         text.AppendLine(run.Package.Title).AppendLine($"Result: {report.Summary.Verdict.ToString().ToUpperInvariant()} · {(run.FinishedAt is null ? "IN PROGRESS" : "FINISHED")}")
             .AppendLine($"Run: {run.Id} · Started: {run.StartedAt:u}").AppendLine("Latest attempt per case; earlier attempts and full evidence are in the ZIP.");
+        foreach (var seed in run.SeedEvents ?? [])
+            text.AppendLine($"Seed · {seed.Title} · {seed.Tag} · {seed.ConnectionRef} · {seed.State} · {seed.Message}{(seed.Search is {} search ? $" · {search.Cluster} · {search.Index} · {search.Notice}" : "")}");
+        foreach (var entry in run.Data ?? [])
+            text.AppendLine($"Run data · {entry.Id} r{entry.Revision} · {entry.State} {entry.Reason} · row {entry.RowIndex}");
         for (var i = 0; i < report.Coverage.Count; i++)
         {
             var c = report.Coverage[i];
@@ -30,6 +34,7 @@ public static partial class Reports
             text.AppendLine().AppendLine(c.Title);
             if (attempt is null) { text.AppendLine("NOT RUN"); continue; }
             text.AppendLine($"Automated: {attempt.Verdict.ToString().ToUpperInvariant()} · Identity: {attempt.IdentityAlias} · {attempt.StartedAt:u}");
+            foreach (var pair in attempt.DataSources ?? []) text.AppendLine($"Run data · {pair.Key} r{pair.Value}");
             if (c.Kind == TestStepKind.SwaggerAuthentication) text.AppendLine("Sign-in recorded; no HTTP request.");
             else
             {

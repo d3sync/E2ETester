@@ -65,6 +65,8 @@ public sealed record Assertion
 public sealed record TestCase
 {
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public List<string>? Seeds { get; set; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public List<IdentityClaimCondition>? AppliesWhen { get; set; }
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public PreparationPlan? Preparation { get; set; }
@@ -77,6 +79,8 @@ public sealed record TestCase
     public List<Assertion> Assertions { get; set; } = [];
     public string FixtureQueryId { get; set; } = "";
     public bool FixtureRequired { get; set; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public List<SearchCheck>? SearchChecks { get; set; }
     public List<DatabaseCheck> DatabaseChecks { get; set; } = [];
 }
 
@@ -84,6 +88,10 @@ public sealed record IdentityClaimCondition(string IdentityRef, string Claim, st
 
 public sealed record TestPackage
 {
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public List<SeedDefinition>? Seeds { get; set; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public List<DataDefinition>? Data { get; set; }
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public List<TestCase>? GuidedActions { get; set; }
     public string SchemaVersion { get; set; } = "1.4";
@@ -93,6 +101,8 @@ public sealed record TestPackage
     public string Description { get; set; } = "";
     public string BaseUrl { get; set; } = "http://localhost:5188";
     public List<TestCase> Cases { get; set; } = [];
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public List<SearchDefinition>? Searches { get; set; }
     public List<QueryDefinition> Queries { get; set; } = [];
 }
 
@@ -135,6 +145,8 @@ public sealed record SentRequest
 
 public sealed record Attempt
 {
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public Dictionary<string, int>? DataSources { get; set; }
     public string? ExecutionId { get; init; }
     public Dictionary<string, string> CaptureSources { get; init; } = [];
     public string Id { get; init; } = Guid.NewGuid().ToString("N");
@@ -154,13 +166,21 @@ public sealed record Attempt
     public ResponseSnapshot? Response { get; set; }
     public List<CheckResult> Checks { get; set; } = [];
     public FixtureSelection? Fixture { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public List<SearchCheckPlan>? SearchPlans { get; set; }
     public List<DatabaseCheckPlan> DatabasePlans { get; init; } = [];
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public List<SearchEvidence>? SearchEvidence { get; set; }
     public List<QueryEvidence> DatabaseEvidence { get; set; } = [];
     public List<ManualAssessment> ManualAssessments { get; set; } = [];
 }
 
 public sealed record TestRun
 {
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public List<SeedAudit>? SeedEvents { get; set; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public List<DataRevision>? Data { get; set; }
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public List<PreparationAudit>? PreparationLog { get; set; }
     public string Id { get; init; } = Guid.NewGuid().ToString("N");

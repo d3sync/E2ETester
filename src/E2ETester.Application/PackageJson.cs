@@ -28,15 +28,17 @@ public static class PackageJson
         RejectNulls(document.RootElement, "$");
         var package = Read<TestPackage>(json);
         Validate(package);
-        return package with { SchemaVersion = package.SchemaVersion is "1.6" or "1.7" or "1.8" ? package.SchemaVersion : package.Cases.Any(c => c.Preparation is not null) ? "1.5" : "1.4" };
+        return package with { SchemaVersion = package.SchemaVersion is "1.6" or "1.7" or "1.8" or "1.9" ? package.SchemaVersion : package.Cases.Any(c => c.Preparation is not null) ? "1.5" : "1.4" };
     }
 
     private static void RejectNulls(JsonElement element, string path)
     {
+        if (path is "$.searches[].body" or "$.seeds[].documents[].source" or "$.seeds[].verify.search") return;
         if (element.ValueKind == JsonValueKind.Object)
             foreach (var p in element.EnumerateObject())
             {
-                if (p.Value.ValueKind == JsonValueKind.Null && p.Name != "parentId")
+                if (p.Value.ValueKind == JsonValueKind.Null && p.Name != "parentId" &&
+                    !(path.StartsWith("$.seeds[].steps[].") && (path.EndsWith(".values") || path.EndsWith(".set") || path.EndsWith(".key") || p.Name == "value" && !path.EndsWith(".parameters[]"))))
                     throw new InvalidDataException($"{path}.{p.Name}: null is not allowed.");
                 RejectNulls(p.Value, $"{path}.{p.Name}");
             }
@@ -51,7 +53,7 @@ public static class PackageJson
     public static void Validate(TestPackage package)
     {
         if (Write(package).Length > 5_000_000) throw new InvalidDataException("Package exceeds the 5 MB limit. Use smaller fixtures or fewer embedded files.");
-        if (package.SchemaVersion is not ("1.0" or "1.1" or "1.2" or "1.3" or "1.4" or "1.5" or "1.6" or "1.7" or "1.8")) throw new InvalidDataException("Supported package schemas: 1.0, 1.1, 1.2, 1.3, 1.4, 1.5, 1.6, 1.7 and 1.8.");
+        if (package.SchemaVersion is not ("1.0" or "1.1" or "1.2" or "1.3" or "1.4" or "1.5" or "1.6" or "1.7" or "1.8" or "1.9")) throw new InvalidDataException("Supported package schemas: 1.0, 1.1, 1.2, 1.3, 1.4, 1.5, 1.6, 1.7, 1.8 and 1.9.");
         if (string.IsNullOrWhiteSpace(package.Title) || string.IsNullOrWhiteSpace(package.Id)) throw new InvalidDataException("Package ID and title are required.");
         if (package.Cases.Count == 0 || package.Cases.Count > 1000) throw new InvalidDataException("A package must contain 1–1,000 cases.");
         if (package.Cases.Any(c => c.Id.StartsWith("$action:", StringComparison.Ordinal))) throw new InvalidDataException("The $action: ID prefix is reserved for action audit records.");
@@ -59,7 +61,7 @@ public static class PackageJson
         if (package.Queries.Select(q => q.Id).Distinct().Count() != package.Queries.Count) throw new InvalidDataException("Query IDs must be unique.");
         if (package.GuidedActions is { } actions)
         {
-            if (package.SchemaVersion is not ("1.6" or "1.7" or "1.8")) throw new InvalidDataException("Guided Actions require package schema 1.6.");
+            if (package.SchemaVersion is not ("1.6" or "1.7" or "1.8" or "1.9")) throw new InvalidDataException("Guided Actions require package schema 1.6.");
             if (actions.Count > 100) throw new InvalidDataException("A package supports up to 100 Guided Actions.");
             if (actions.Any(a => a.Kind != TestStepKind.Http || a.FixtureRequired || a.FixtureQueryId.Length > 0 || a.DatabaseChecks.Count > 0 || a.ParentId is not null))
                 throw new InvalidDataException("Guided Actions support HTTP requests or preparation, without fixture requirements, database checks or variations.");
@@ -78,7 +80,7 @@ public static class PackageJson
         }
         foreach(var test in package.Cases.Concat(package.GuidedActions ?? []))
         {
-            if((test.AppliesWhen is not null || test.Preparation is {} p && IdentityBindings.KeyBinding(p) is not null) && package.SchemaVersion != "1.8") throw new InvalidDataException("Identity key bindings and applicability conditions require package schema 1.8.");
+            if((test.AppliesWhen is not null || test.Preparation is {} p && IdentityBindings.KeyBinding(p) is not null) && package.SchemaVersion is not ("1.8" or "1.9")) throw new InvalidDataException("Identity key bindings and applicability conditions require package schema 1.8.");
             if(test.AppliesWhen?.Count > 32) throw new InvalidDataException("A case supports up to 32 applicability conditions.");
             foreach(var condition in test.AppliesWhen ?? [])
             {
@@ -87,6 +89,9 @@ public static class PackageJson
             }
         }
         foreach (var query in package.Queries) DatabaseQueries.Validate(query);
+        SearchReads.Validate(package);
+        SeedPlans.Validate(package);
+        RunData.Validate(package);
         foreach (var c in package.Cases)
         {
             if (c.Preparation is { } preparation) Preparations.Validate(preparation);
@@ -98,7 +103,7 @@ public static class PackageJson
             foreach (var check in c.DatabaseChecks)
             {
                 if (string.IsNullOrWhiteSpace(check.Id) || !package.Queries.Any(q => q.Id == check.QueryId)) throw new InvalidDataException($"{c.Title}: database check needs an ID and existing query.");
-                using var expected = ParseExpected(check.ExpectedJson, $"$.cases[{package.Cases.IndexOf(c)}].databaseChecks[{c.DatabaseChecks.IndexOf(check)}].expectedJson");
+                using var expected = ParseExpected(RunData.IsBinding(check.ExpectedJson) ? "1" : check.ExpectedJson, $"$.cases[{package.Cases.IndexOf(c)}].databaseChecks[{c.DatabaseChecks.IndexOf(check)}].expectedJson");
                 if (check.Kind == DatabaseCheckKind.RowCount && (expected.RootElement.ValueKind != JsonValueKind.Number || !expected.RootElement.TryGetInt32(out var rows) || rows < 0)) throw new InvalidDataException("Row count must be a nonnegative integer.");
                 if (check.Kind is DatabaseCheckKind.ScalarEquals or DatabaseCheckKind.ScalarNotEquals or DatabaseCheckKind.ScalarGreaterThan or DatabaseCheckKind.ScalarLessThan && string.IsNullOrWhiteSpace(check.Column)) throw new InvalidDataException("Scalar checks require a column name.");
                 if (check.PollTimeoutSeconds is < 0 or > 600 || check.PollIntervalMilliseconds is < 100 or > 60000) throw new InvalidDataException("Polling must be 0–600 seconds with a 100–60,000 ms interval.");
@@ -108,7 +113,8 @@ public static class PackageJson
             ValidateRequest(c.Request, c.Title);
             foreach (var a in c.Assertions)
             {
-                if (a.Kind == CheckKind.JsonSchema) { if (package.SchemaVersion is not ("1.7" or "1.8")) throw new InvalidDataException("JSON Schema assertions require package schema 1.7."); _ = SchemaChecks.Build(a.Expected); }
+                if (RunData.IsBinding(a.Expected)) continue;
+                if (a.Kind == CheckKind.JsonSchema) { if (package.SchemaVersion is not ("1.7" or "1.8" or "1.9")) throw new InvalidDataException("JSON Schema assertions require package schema 1.7."); _ = SchemaChecks.Build(a.Expected); }
                 if (a.Kind == CheckKind.Status && (!int.TryParse(a.Expected, out var status) || status is < 100 or > 599))
                     throw new InvalidDataException($"{c.Title}: expected status must be 100–599.");
                 if (a.Kind is CheckKind.JsonEquals or CheckKind.JsonExists or CheckKind.JsonGreaterThan or CheckKind.JsonLessThan or CheckKind.JsonArrayCount)

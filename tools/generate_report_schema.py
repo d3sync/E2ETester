@@ -45,3 +45,44 @@ defs["reportCheck"] = obj(attemptId=string, checkId=string, required=boolean, ve
 schema = obj(schemaVersion={"const": "1.5"}, reportId=string, exportedAt=date, provisional=boolean, applicationVersion=string, targetBuild=nullable(string), summary=ref("summary"), coverage=array(ref("coverage")), checkEvidence=array(ref("reportCheck")), redactions=string, run=ref("run"))
 schema = {"$schema": "https://json-schema.org/draft/2020-12/schema", "$id": "https://e2etester.local/schemas/test-report.v1.5.schema.json", "title": "E2ETester report 1.5", **schema, "$defs": defs}
 (root / "schemas/test-report.v1.5.schema.json").write_text(json.dumps(schema, indent=2) + "\n", encoding="utf-8")
+
+report = json.loads((root / "schemas/test-report.v1.11.schema.json").read_text(encoding="utf-8-sig"))
+package = json.loads((root / "schemas/test-package.v1.9.schema.json").read_text(encoding="utf-8-sig"))
+report["$id"] = "https://e2etester.local/schemas/test-report.v1.12.schema.json"
+report["title"] = "E2ETester report 1.12"
+report["properties"]["schemaVersion"] = {"const": "1.12"}
+defs = report["$defs"]
+defs["summary"]["properties"]["effectiveAttemptPolicy"]["const"] = (
+    "latest attempt per case; current latest manual assessment overrides automated verdict; all historical attempts retained")
+defs["dataDefinition"] = package["$defs"]["dataDefinition"]
+defs["package"]["properties"].update(schemaVersion={"const": "1.9"}, data=package["properties"]["data"])
+defs["dataRevision"] = obj(id=string, revision=integer, select={"enum": ["single", "first", "choose"]},
+    fingerprint=string, time=date, state={"enum": ["resolved", "unresolved", "blocked", "stale"]},
+    reason=string, evidence=nullable(ref("queryEvidence")), rowIndex=nullable(integer))
+defs["run"]["properties"]["data"] = array(ref("dataRevision"))
+defs["attempt"]["properties"]["dataSources"] = mapping(integer)
+defs.update({k: v for k, v in package["$defs"].items() if k.startswith("seed")})
+defs["case"]["properties"]["seeds"] = package["$defs"]["case"]["properties"]["seeds"]
+defs["package"]["properties"]["seeds"] = package["properties"]["seeds"]
+defs["dataRevision"]["properties"]["select"]["enum"].append("seedOutput")
+defs["dataRevision"]["properties"]["outputs"] = mapping({})
+defs["seedStepAudit"] = obj(step=ref("seedStep"), affected=integer, keys=array(mapping({})), outputs=mapping({}), cleanup=string)
+defs["seedStepAudit"]["properties"]["replaced"] = array(mapping({}))
+defs["seedAudit"] = obj(operationId=string, seedId=string, title=string, tag=string, connectionRef=string,
+    startedAt=date, at=date, state=string, transaction=string, verification=string, message=string, steps=array(ref("seedStepAudit")))
+defs["searchItemAudit"] = obj(id=string, source={"type": "object"}, status=nullable(integer), sequence=nullable(integer), cleanup=string)
+defs["searchAudit"] = obj(cluster=string, index=string, copyFrom=nullable(string), documents=array(ref("searchItemAudit")),
+    created=boolean, notice=string, hits=nullable(integer))
+defs["seedAudit"]["properties"]["search"] = ref("searchAudit")
+defs["run"]["properties"]["seedEvents"] = array(ref("seedAudit"))
+for key in ("search", "searchCheck"):
+    defs[key] = package["$defs"][key]
+defs["case"]["properties"]["searchChecks"] = package["$defs"]["case"]["properties"]["searchChecks"]
+defs["package"]["properties"]["searches"] = package["properties"]["searches"]
+defs["searchPlan"] = obj(check=ref("searchCheck"), search=ref("search"))
+defs["searchEvidence"] = obj(search=ref("search"), result=ref("queryResult"), checkId=nullable(string),
+    total=nullable(integer), aggregations={}, assessment=nullable(ref("checkResult")))
+defs["attempt"]["properties"].update(searchPlans=array(ref("searchPlan")), searchEvidence=array(ref("searchEvidence")))
+defs["dataRevision"]["properties"]["searchEvidence"] = ref("searchEvidence")
+for folder in ("schemas", "skills/e2e-tester-author/references"):
+    (root / folder / "test-report.v1.12.schema.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")

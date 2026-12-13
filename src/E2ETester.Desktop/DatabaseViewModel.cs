@@ -13,12 +13,13 @@ public sealed class ConnectionEditor : Observable
     private string alias = "local-db", connectionString = "";
     private DatabaseProvider provider;
     private bool confirmed;
+    public bool AllowSeeding { get; set; }
     public bool RememberLocally { get; set; }
     public string Alias { get => alias; set => Set(ref alias, value); }
     public DatabaseProvider Provider { get => provider; set => Set(ref provider, value); }
     public string ConnectionString { get => connectionString; set => Set(ref connectionString, value); }
     public bool ReadOnlyCredentialsConfirmed { get => confirmed; set => Set(ref confirmed, value); }
-    public DatabaseConnectionProfile Profile => new(Alias, Provider, ConnectionString, ReadOnlyCredentialsConfirmed);
+    public DatabaseConnectionProfile Profile => new(Alias, Provider, ConnectionString, ReadOnlyCredentialsConfirmed, AllowSeeding);
     public override string ToString() => Alias;
 }
 
@@ -31,6 +32,7 @@ public sealed class DatabaseViewModel : Observable
     private DataView? resultView;
     private DataRowView? selectedRow;
     private QueryEvidence? evidence;
+    internal string? SubmittedFingerprint { get; private set; }
     private CancellationTokenSource? cancellation;
     private bool busy, canSaveQueries = true;
     private string message = "Choose a connection and query. SQL dialects are provider-specific; use @name parameters.";
@@ -121,7 +123,7 @@ public sealed class DatabaseViewModel : Observable
             try
             {
                 if (evidence is null || SelectedRow is null) return;
-                if (DatabaseQueries.Fingerprint(CurrentQuery()) != DatabaseQueries.Fingerprint(evidence.Query)) throw new InvalidOperationException("Query changed after execution. Run it again before selecting a fixture.");
+                if (DatabaseQueries.Fingerprint(CurrentQuery()) != SubmittedFingerprint) throw new InvalidOperationException("Query changed after execution. Run it again before selecting a fixture.");
                 UseFixture?.Invoke(DatabaseQueries.SelectFixture(evidence, (int)SelectedRow["__rowIndex"]));
                 Message = "Fixture selected for the current case. Close Query Studio to review the resolved request.";
             }
@@ -172,6 +174,7 @@ public sealed class DatabaseViewModel : Observable
             var dialog = new Microsoft.Win32.OpenFileDialog { Filter = "SQLite database|*.db;*.sqlite;*.sqlite3|All files|*.*" };
             if (dialog.ShowDialog() == true && SelectedConnection is not null)
             {
+                SelectedConnection.AllowSeeding = false;
                 SelectedConnection.ConnectionString = new Microsoft.Data.Sqlite.SqliteConnectionStringBuilder { DataSource = dialog.FileName, Mode = Microsoft.Data.Sqlite.SqliteOpenMode.ReadOnly }.ToString();
                 Changed(nameof(SelectedConnection)); Message = "SQLite file selected. It will be opened read-only.";
             }
@@ -196,6 +199,9 @@ public sealed class DatabaseViewModel : Observable
         SelectedConnection = Connections.FirstOrDefault(c => c.Alias == Draft.ConnectionRef); ClearResult();
     }
     private void ClearResult() { evidence = null; ResultView = null; SelectedRow = null; Changed(nameof(SensitiveColumnNames)); Refresh(); }
+    internal string[] ColumnsFor(string id) => evidence?.Query.Id == id ? evidence.Result.Columns.Select(c => c.Name).ToArray() : [];
+    internal Func<TestRun>? RunContext { get; set; }
+    internal Func<string, Task<IdentitySession>>? QueryIdentity { get; set; }
     private async Task ExecuteAsync(bool connectionOnly)
     {
         if (SelectedConnection is null) return;
@@ -209,7 +215,8 @@ public sealed class DatabaseViewModel : Observable
                 Message = probe.Error ?? "Connected. Ready to run queries.";
                 return;
             }
-            var result = await service.ExecuteAsync(query, SelectedConnection.Profile, cancellation.Token);
+            var result = await service.ExecuteAsync(query, SelectedConnection.Profile, cancellation.Token, run: RunContext?.Invoke(), identity: QueryIdentity);
+            SubmittedFingerprint = DatabaseQueries.Fingerprint(query);
             evidence = result; Render(result.Result);
             Message = result.Result.Error ?? $"{result.Result.Rows.Count} rows · {result.Result.DurationMs} ms{(result.Result.Truncated ? " · incomplete/capped result" : "")}. Select a row to use as a fixture or attach this result as evidence.";
         }
@@ -217,11 +224,15 @@ public sealed class DatabaseViewModel : Observable
     }
     private void Render(QueryResult result)
     {
+        ResultView = GridRows(result);
+    }
+    internal static DataView GridRows(QueryResult result)
+    {
         var table = new DataTable(); table.Columns.Add("__rowIndex", typeof(int));
         // Internal grid identifiers are separate from returned SQL column names.
         for (var i = 0; i < result.Columns.Count; i++) table.Columns.Add("c" + i, typeof(string)).Caption = result.Columns[i].Name;
         for (var index = 0; index < result.Rows.Count; index++)
-            table.Rows.Add(new object[] { index }.Concat(result.Columns.Select(c => (object)(result.Rows[index][c.Name].ValueKind == JsonValueKind.Null ? "NULL" : ValueBindings.Text(result.Rows[index][c.Name])))).ToArray());
-        ResultView = table.DefaultView;
+            table.Rows.Add(new object[] { index }.Concat(result.Columns.Select(c => (object)(!result.Rows[index].TryGetValue(c.Name,out var cell) ? "" : cell.ValueKind == JsonValueKind.Null ? "NULL" : ValueBindings.Text(cell)))).ToArray());
+        return table.DefaultView;
     }
 }

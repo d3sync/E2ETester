@@ -17,11 +17,12 @@ public sealed record DatabaseConnectionDetails
     public string Username { get; set; } = "";
     public string File { get; set; } = "";
     public bool WindowsAuthentication { get; set; }
+    public bool AllowSeeding { get; set; }
     public bool ReadOnlyAccount { get; set; }
     public MySqlSslMode MySqlTlsMode { get; set; } = MySqlSslMode.Required;
     public static (DatabaseConnectionDetails Details, string Password) Read(DatabaseConnectionProfile profile)
     {
-        var details = new DatabaseConnectionDetails { Alias = profile.Alias, Provider = profile.Provider, ReadOnlyAccount = profile.ReadOnlyCredentialsConfirmed };
+        var details = new DatabaseConnectionDetails { Alias = profile.Alias, Provider = profile.Provider, AllowSeeding = profile.AllowSeeding, ReadOnlyAccount = profile.ReadOnlyCredentialsConfirmed };
         switch (profile.Provider)
         {
             case DatabaseProvider.MySql:
@@ -48,7 +49,7 @@ public sealed record DatabaseConnectionDetails
         if (Provider == DatabaseProvider.Sqlite)
         {
             if (!System.IO.File.Exists(File)) throw new InvalidDataException("Choose an existing SQLite database file.");
-            return new SqliteConnectionStringBuilder(existing ?? "Mode=ReadWrite;Pooling=False") { DataSource = System.IO.Path.GetFullPath(File) }.ToString();
+            return new SqliteConnectionStringBuilder(existing ?? "Mode=ReadWrite;Pooling=False") { DataSource = System.IO.Path.GetFullPath(File), Mode = AllowSeeding ? SqliteOpenMode.ReadWrite : new SqliteConnectionStringBuilder(existing ?? "Mode=ReadWrite").Mode }.ToString();
         }
         if (string.IsNullOrWhiteSpace(Host) || string.IsNullOrWhiteSpace(Database)) throw new InvalidDataException("Enter the server and database name supplied by your administrator.");
         return Provider switch

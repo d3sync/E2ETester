@@ -1,5 +1,13 @@
 # Database fixtures and verification
 
+For [OpenSearch fixtures and checks](opensearch.md#saved-searches), configure a read-only search alias. Use **Verify database and search checks** on the selected attempt to record both kinds of evidence.
+
+[OpenSearch connections](opensearch.md) use the same seed review and recovery flow. Configure them under **Tools → OpenSearch connections**. To wait for a worker, poll its database result using a database check.
+
+Use [Database seeds](seeding.md) for reviewed writes. Keep automatic fixtures on a separate read-only connection. Query Studio can copy a selected row into an editable insert step. For a join update or insert-select, review the exact affected count and matching cleanup statement.
+
+For automatic read-only queries and shared selections, see [Run data](run-data.md). The manual workflow below applies to per-case fixtures.
+
 ## Optional fixtures
 
 Fixtures are optional by default, even when a saved query is assigned. In the **Database** tab (shown automatically for packages with queries; otherwise **Tools → Show advanced tabs**), enable **Require fixture before sending** only for cases that need a selected row. Package schema 1.3 and later store `fixtureRequired` (default `false`); the setting survives recovery and applies to desktop and MCP.

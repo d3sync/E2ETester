@@ -9,6 +9,19 @@ public static class ValueBindings
 {
     private static readonly Regex Marker = new(@"\{\{([^{}]+)\}\}", RegexOptions.CultureInvariant);
     public static string Text(JsonElement value) => value.ValueKind == JsonValueKind.String ? value.GetString()! : value.GetRawText();
+    public static bool TryPointer(JsonElement root,string pointer,out JsonElement result)
+    {
+        result=root;
+        foreach (var part in pointer.Split('/').Skip(1))
+        {
+            var key=part.Replace("~1","/").Replace("~0","~");
+            if (result.ValueKind==JsonValueKind.Object && result.TryGetProperty(key,out var next)) result=next;
+            else if (result.ValueKind==JsonValueKind.Array && int.TryParse(key,out var index) && index>=0 && index<result.GetArrayLength()) result=result[index];
+            else return false;
+        }
+        return true;
+    }
+
     public static JsonElement Resolve(string expression, FixtureSelection? fixture, string? responseBody = null, TestRun? run = null, Dictionary<string, string>? sources = null, IReadOnlyDictionary<string, string>? selectedAttempts = null)
     {
         var match = Marker.Match(expression);
@@ -29,7 +42,18 @@ public static class ValueBindings
             catch (JsonException) { throw new InvalidOperationException($"The saved response for '{id}' is not JSON and cannot supply this value. Choose a response containing the resource ID, find a saved resource, or enter the verified value manually."); }
         }
         JsonElement cell;
-        if (source.StartsWith("fixture.", StringComparison.Ordinal))
+        if (source.StartsWith("data.", StringComparison.Ordinal))
+        {
+            var parts = source.Split('.', 3);
+            if (parts.Length != 3 || run?.Package.SchemaVersion != "1.9") throw new InvalidDataException("Use {{data.id.column}} in schema 1.9.");
+            var entry = RunData.Require(run, parts[1]);
+            var row=entry.Outputs ?? entry.Result!.Rows[entry.RowIndex!.Value];
+            if (entry.SearchEvidence != null && parts[2].StartsWith('/') &&
+                TryPointer(JsonSerializer.SerializeToElement(row),parts[2],out cell)) return cell;
+            if (!row.TryGetValue(parts[2], out cell))
+                throw new InvalidOperationException($"Missing column '{parts[2]}' in run data '{parts[1]}'.");
+        }
+        else if (source.StartsWith("fixture.", StringComparison.Ordinal))
         {
             if (fixture is null || !fixture.Evidence.Result.Rows[fixture.RowIndex].TryGetValue(source[8..], out cell)) throw new InvalidOperationException($"Missing fixture value '{source}'. Select a fixture, enter a manual value, or disable the field.");
         }
@@ -40,13 +64,7 @@ public static class ValueBindings
             cell = document.RootElement;
             var pointer = source[9..];
             if (pointer.Length > 0 && !pointer.StartsWith('/')) throw new InvalidDataException("Response bindings use JSON Pointer.");
-            foreach (var part in pointer.Split('/').Skip(1))
-            {
-                var key = part.Replace("~1", "/").Replace("~0", "~");
-                if (cell.ValueKind == JsonValueKind.Object && cell.TryGetProperty(key, out var next)) cell = next;
-                else if (cell.ValueKind == JsonValueKind.Array && int.TryParse(key, out var index) && index >= 0 && index < cell.GetArrayLength()) cell = cell[index];
-                else throw new InvalidOperationException($"Missing response value '{pointer}'.");
-            }
+            if (!TryPointer(cell,pointer,out cell)) throw new InvalidOperationException($"Missing response value '{pointer}'.");
             cell = cell.Clone();
         }
         else throw new InvalidDataException($"Unknown binding '{source}'.");
@@ -93,7 +111,7 @@ public static class ValueBindings
             values = values.Concat(request.Parts.Where(p => p.Enabled && !p.Binary).Select(p => p.Value));
         return values.Any(v => v.Contains("{{fixture.", StringComparison.Ordinal));
     }
-    private static IEnumerable<string> BindingValues(RequestDefinition request)
+    internal static IEnumerable<string> BindingValues(RequestDefinition request)
     {
         var values = request.Query.Concat(request.Headers).Where(f => f.Enabled).Select(f => f.Value).Append(request.Url);
         if (request.SendBody && request.BodyKind == RequestBodyKind.Text) values = values.Append(request.Body);

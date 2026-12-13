@@ -66,5 +66,7 @@ public sealed partial class MainViewModel
         LoadPackage(SuiteDefaults.Ensure(PackageJson.Import(File.ReadAllText(path))));
         RememberPackageFile(path);
         Message="Package opened. Nothing has been sent. Start with Swagger sign-in.";
+        if (package.Data is { Count: > 0 })
+            System.Windows.Application.Current.Dispatcher.InvokeAsync(ResolveOpenedCaseAsync, System.Windows.Threading.DispatcherPriority.ApplicationIdle);
     }
 }

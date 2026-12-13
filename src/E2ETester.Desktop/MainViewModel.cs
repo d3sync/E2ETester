@@ -52,6 +52,8 @@ public sealed partial class MainViewModel : Observable, IDisposable
             var alias = value?.IdentityRef ?? "none";
             SelectedIdentity = Identities.FirstOrDefault(i => i.Alias == alias) ?? AddIdentity(alias);
             Changed(nameof(SendLabel)); LoadAttempts(); RefreshCommands();
+            if (value != null && !Busy && !loadingDataPackage && package.Data is { Count: > 0 } && run?.FinishedAt == null)
+                _ = ResolveOpenedCaseAsync();
         }
     }
     public Attempt? SelectedAttempt
@@ -106,6 +108,7 @@ public sealed partial class MainViewModel : Observable, IDisposable
         useLocalDefaultSuite = sessionDirectory is not null && Path.GetFullPath(sessionDirectory).Equals(Path.GetFullPath(RememberedSessions.DefaultDirectory), StringComparison.OrdinalIgnoreCase);
         workspacePath = System.IO.Path.GetFullPath(workspace);
         store = new SqliteRunStore(workspace); coordinator = new(store, new HttpTransport());
+        EditSearches = Command(SavedSearchesAsync); OpenData = Command(OpenDataAsync); AddData = Command(AddDataAsync);
         Import = Command(ImportAsync); ExportPackage = Command(ExportPackageAsync);
         Send = Command(SendAsync, () => SelectedCase is not null && (run?.FinishedAt is null || IsPlayground));
         ExportReport = Command(ExportReportAsync, () => run is not null);
@@ -160,7 +163,7 @@ public sealed partial class MainViewModel : Observable, IDisposable
         foreach (var command in new[] { Import, ExportPackage, Send, ExportReport, SaveResponse, Finish, Resume, AddVariation, BrowseRuns }) command?.Refresh();
         foreach (var command in new[] { Cancel, Next, Previous, NewCase, NewRun, AddQuery, AddHeader, AddCheck, NewIdentity }) command?.Refresh();
         ReviewTesterSetup?.Refresh();
-        OpenDatabase?.Refresh(); AddDatabaseCheck?.Refresh(); VerifyDatabase?.Refresh();
+        OpenSeeds?.Refresh(); AddSeed?.Refresh(); Changed(nameof(HasSeeds)); OpenData?.Refresh(); AddData?.Refresh(); Changed(nameof(DataHint)); OpenDatabase?.Refresh(); AddDatabaseCheck?.Refresh(); VerifyDatabase?.Refresh();
         LoadDatabaseDemo?.Refresh();
         LoginBrowser?.Refresh(); ForgetLogin?.Refresh();
         ReviewAttempt?.Refresh(); MarkAttemptFailed?.Refresh();
@@ -182,18 +185,21 @@ public sealed partial class MainViewModel : Observable, IDisposable
         SeedDatabaseConnections();
         foreach (var c in package.Cases) Cases.Add(new(c));
         if (selectFirst) IncludeReferencedIdentities();
-        BaseUrl = package.BaseUrl; SelectedCase = selectFirst ? Cases.FirstOrDefault() : null; SelectedIdentity ??= Identities[0];
+        loadingDataPackage = true;
+        try { BaseUrl = package.BaseUrl; SelectedCase = selectFirst ? Cases.FirstOrDefault() : null; SelectedIdentity ??= Identities[0]; }
+        finally { loadingDataPackage = false; }
         UpdateSwaggerUrlFromPackage();
         RestoreRememberedSessions();
-        if (Cases.Any(c => c.FixtureQueryId.Length > 0 || c.DatabaseChecks.Count > 0)) ShowAdvanced = true;
+        if (package.Data is { Count: > 0 }) Changed(nameof(DataHint));
+        if (Cases.Any(c => c.FixtureQueryId.Length > 0 || c.DatabaseChecks.Count > 0 || c.Baseline.SearchChecks?.Count > 0)) ShowAdvanced = true;
         MarkWorkSaved(); NotifyRun();
     }
-    private TestPackage CurrentPackage() => package with { SchemaVersion = package.SchemaVersion == "1.8" || Cases.Select(c => c.Definition()).Concat(package.GuidedActions ?? []).Any(c => c.AppliesWhen is not null || c.Preparation is {} p && IdentityBindings.KeyBinding(p) is not null) ? "1.8" : package.SchemaVersion == "1.7" || Cases.Any(c => c.Definition().Assertions.Any(a => a.Kind == CheckKind.JsonSchema)) ? "1.7" : package.SchemaVersion == "1.6" || package.GuidedActions is not null ? "1.6" : Cases.Any(c => c.Baseline.Preparation is not null) ? "1.5" : "1.4", BaseUrl = BaseUrl, Cases = Cases.Select(c => c.Definition()).ToList(), Queries = PackageJson.Clone(Database.Queries.ToList()) };
+    private TestPackage CurrentPackage() => package with { SchemaVersion = package.SchemaVersion == "1.9" ? "1.9" : package.SchemaVersion == "1.8" || Cases.Select(c => c.Definition()).Concat(package.GuidedActions ?? []).Any(c => c.AppliesWhen is not null || c.Preparation is {} p && IdentityBindings.KeyBinding(p) is not null) ? "1.8" : package.SchemaVersion == "1.7" || Cases.Any(c => c.Definition().Assertions.Any(a => a.Kind == CheckKind.JsonSchema)) ? "1.7" : package.SchemaVersion == "1.6" || package.GuidedActions is not null ? "1.6" : Cases.Any(c => c.Baseline.Preparation is not null) ? "1.5" : "1.4", BaseUrl = BaseUrl, Cases = Cases.Select(c => c.Definition()).ToList(), Queries = PackageJson.Clone(Database.Queries.ToList()) };
     private void NotifyRun() { OpenGuidedActions?.Refresh(); Database.CanSaveQueries = run is null; Changed(nameof(PackageTitle)); Changed(nameof(PackageDescription)); Changed(nameof(Progress)); Changed(nameof(RunLabel)); Changed(nameof(HasGuidedActions)); Changed(nameof(HasDatabaseWork)); RefreshCommands(); }
     /// <summary>Toolbar shortcut to Guided Actions only when the package defines any; the Tools menu always lists it.</summary>
     public bool HasGuidedActions => package.GuidedActions is { Count: > 0 } || PermissionActions.ForPackage(CurrentPackage()).Count > 0;
     /// <summary>Toolbar shortcut to Query Studio only when the package uses a database or advanced tabs are shown; the Tools menu always lists it.</summary>
-    public bool HasDatabaseWork => ShowAdvanced || Database.Queries.Count > 0 || Cases.Any(c => c.FixtureQueryId.Length > 0 || c.DatabaseChecks.Count > 0 || c.Baseline.Preparation?.Kind == PreparationKind.DatabaseValue);
+    public bool HasDatabaseWork => HasSeeds || ShowAdvanced || Database.Queries.Count > 0 || Cases.Any(c => c.FixtureQueryId.Length > 0 || c.DatabaseChecks.Count > 0 || c.Baseline.SearchChecks?.Count > 0 || c.Baseline.Preparation?.Kind == PreparationKind.DatabaseValue);
     private void LoadAttempts()
     {
         Attempts.Clear();
@@ -214,6 +220,7 @@ public sealed partial class MainViewModel : Observable, IDisposable
         if (new FileInfo(dialog.FileName).Length > 5_000_000) throw new InvalidDataException("Package exceeds the 5 MB limit.");
         var imported = PackageJson.Import(await File.ReadAllTextAsync(dialog.FileName));
         LoadPackage(IsPlayground ? imported : SuiteDefaults.Ensure(imported)); RememberPackageFile(dialog.FileName); Message = "Package loaded. Review the base URL and authentication before sending.";
+        await ResolveOpenedCaseAsync();
     }
     private async Task ExportPackageAsync()
     {
@@ -226,6 +233,7 @@ public sealed partial class MainViewModel : Observable, IDisposable
         if (SelectedCase is null || SelectedIdentity is null) return;
         if (IsPlayground && run is not null && (run.FinishedAt is not null || run.BaseUrl != BaseUrl)) run = null;
         EnsurePreparationScope();
+        await ResolveSelectedDataAsync();
         var editor = SelectedCase; var identityEditor = SelectedIdentity;
         if (editor.Baseline.Preparation is not null && !PermissionIdentity.IsPermissionPlan(editor.Baseline.Preparation) && !preparations.Any(p => p.Status == "applied" && p.PackageId == package.Id && p.CaseId == editor.Baseline.Id && p.BaseUrl == BaseUrl))
         { Message = "Select Prepare before signing in and sending this case."; return; }
@@ -245,7 +253,7 @@ public sealed partial class MainViewModel : Observable, IDisposable
         if(applicability.Count>0 && !RunAnyway) throw new InvalidOperationException("This case may not apply to this tester: " + string.Join(" ",applicability) + " Review tester setup, or select Run anyway to explicitly override. Expected results will not be changed.");
         var bypassPrerequisites = RunAnyway;
         if (bypassPrerequisites && !(RunAnywayConfirmation?.Invoke() ?? (MessageBox.Show(PreparationOwner(), "Run this request despite prerequisites or tester applicability warnings?\n" + string.Join("\n", applicability) + "\nAvailable earlier HTTP responses may supply referenced values even if their test failed. Missing values must still be entered manually. This override is recorded; assertions still run normally.", "Run anyway — this request only", MessageBoxButton.OKCancel, MessageBoxImage.Question, MessageBoxResult.Cancel) == MessageBoxResult.OK))) { RunAnyway = false; return; }
-        var request = editor.Request(identityEditor.Alias);
+        var request = editor.Fixture != null && package.SchemaVersion == "1.9" ? editor.Definition(identityEditor.Alias).Request : editor.Request(identityEditor.Alias);
         if (bypassPrerequisites)
         {
             var resolved = ResolveRunAnywayRequest(request);
@@ -258,6 +266,12 @@ public sealed partial class MainViewModel : Observable, IDisposable
         {
             var identity = await identityEditor.ResolveAsync(cancellation.Token);
             await EnsurePreparationReady(identity);
+            if (editor.Baseline.Seeds is { Count: > 0 } ids)
+            {
+                if (run == null) throw new InvalidOperationException("Review and apply the required seeds first.");
+                var entries = await new SeedWorkspace(workspacePath).LoadAsync();
+                foreach (var id in ids) SeedEngine(run,run.Package.Seeds!.Single(s => s.Id == id)).RequireActive(entries,id);
+            }
             RememberIdentity(identityEditor);
             identityEditor.RefreshSession();
             if (run is null)
@@ -271,6 +285,7 @@ public sealed partial class MainViewModel : Observable, IDisposable
             Message = "Sending once… You can cancel waiting; the server may still process the request.";
             await ArchiveRunPackageAsync();
             var attempt = await coordinator.ExecuteAsync(run, editor.ExecutionBaseline(), request, checks, identity, cancellation.Token, editor.Fixture, preparationConfirmed: true, bypassPrerequisites: bypassPrerequisites, applicabilityConfirmed: true, applicabilityIssues: applicability);
+            if (editor.Baseline.Seeds?.Count > 0 && attempt.DatabasePlans.Count == 0 && attempt.SearchPlans is not { Count: > 0 }) await RestoreChangesAsync(false, editor.Baseline);
             editor.Status = CaseStatus(attempt);
             LoadAttempts(); Message = $"{editor.Status}. Review the evidence, add a variation, or continue to the next case.";
         }
@@ -307,7 +322,7 @@ public sealed partial class MainViewModel : Observable, IDisposable
             try { await coordinator.SaveAsync(run); } catch { run.Package.Cases.RemoveAt(index); throw; }
         }
         var added = new CaseEditor(definition);
-        if (SelectedCase.Fixture is { } fixture) added.ApplyFixture(fixture);
+        if (SelectedCase.Fixture is { } fixture) added.ApplyFixture(fixture, run);
         Cases.Insert(index, added); SelectedCase = added;
         Message = "Variation inserted next. Review its expected results before sending."; NotifyRun();
     }
@@ -397,7 +412,7 @@ public sealed partial class MainViewModel : Observable, IDisposable
     {
         if (run is null) return;
         if (MessageBox.Show("Finish this run and export its report?\n\nAny untested cases remain explicitly incomplete. Choose No to add another test or continue testing.", "Finish test run", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes) return;
-        await RestorePreparationsAsync();
+        await RestoreChangesAsync(false);
         run.FinishedAt = DateTimeOffset.UtcNow;
         try { await coordinator.SaveAsync(run); } catch { run.FinishedAt = null; throw; }
         NotifyRun(); await ExportReportAsync();
@@ -406,6 +421,7 @@ public sealed partial class MainViewModel : Observable, IDisposable
     {
         if (run is not null && MessageBox.Show("Start a new run with the current drafts? The previous run remains saved.", "New run", MessageBoxButton.YesNo) != MessageBoxResult.Yes) return;
         LoadPackage(CurrentPackage()); Message = "New run ready. Current draft values become its baseline.";
+        _ = ResolveOpenedCaseAsync();
     }
     private void Navigate(int direction) { if (SelectedCase is not null) SelectedCase = Cases[Cases.IndexOf(SelectedCase) + direction]; }
     public void Dispose() { cancellation?.Cancel(); store.Dispose(); }

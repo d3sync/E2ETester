@@ -16,6 +16,11 @@ public sealed class DatabasePreparationTarget(DatabaseConnectionProfile profile)
         Preparations.Validate(plan);
         if (profile.Alias != plan.ConnectionRef || profile.Provider != plan.Provider) throw new InvalidOperationException("Choose the connection named by the preparation.");
         if (profile.ReadOnlyCredentialsConfirmed) throw new InvalidOperationException("Preparation needs a write-enabled connection. Leave the read-only account flag off only if the account permits writes.");
+        return OpenWritable(profile);
+    }
+    public static DbConnection OpenWritable(DatabaseConnectionProfile profile)
+    {
+        if (profile.ReadOnlyCredentialsConfirmed) throw new InvalidOperationException("Read-only profile.");
         // Preparation is infrequent: prefer fresh sessions and sequential protocol commands over pooling/pipelining.
         // This also avoids reset-session incompatibilities with database proxies. TLS settings remain unchanged.
         if (profile.Provider == DatabaseProvider.MySql)

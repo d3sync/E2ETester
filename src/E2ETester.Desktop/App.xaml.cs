@@ -73,6 +73,8 @@ public partial class App : System.Windows.Application
                     }
                     if (e.Args.Any(a => a.StartsWith("--update-exercise="))) await UpdateSmoke.RunAsync(e.Args, path);
                     if (e.Args.Any(a => a.StartsWith("--browser-persistence="))) await BrowserPersistenceSmoke.RunAsync(window, e.Args);
+                    if (e.Args.Contains("--seed-exercise")) await model.RunDataSmokeAsync(true);
+                    if (e.Args.Contains("--run-data-exercise")) await model.RunDataSmokeAsync();
                     if (e.Args.Contains("--features-exercise")) await FeatureSmoke.RunAsync(window, model, path);
                     if (e.Args.Contains("--usability-exercise")) await UsabilitySmoke.RunAsync(window, model);
                     if (e.Args.Contains("--exit-exercise")) await ExitSmoke.RunAsync(window, path);

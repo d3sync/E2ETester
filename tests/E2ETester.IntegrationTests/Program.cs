@@ -28,10 +28,21 @@ using var server = new TestServer();
 var directory = Path.Combine(Path.GetTempPath(), "E2ETester-tests", Guid.NewGuid().ToString("N"));
 using var store = new SqliteRunStore(directory);
 var coordinator = new RunCoordinator(store, new HttpTransport());
+if (args.Contains("--secure-search") || args.Contains("--pxc"))
+{
+    if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException("Seed recovery requires Windows.");
+    if (args.Contains("--secure-search")) await SearchTests.LiveAsync(directory,coordinator,Check,secure:true);
+    else await ClusterTests.RunAsync(directory,coordinator,Check);
+    Console.WriteLine($"{count} checks passed.");
+    return;
+}
 var test = new TestCase { Id = "test", Title = "Wire contract", Request = new() { Url = "/inspect" }, Assertions = [new()] };
 var package = new TestPackage { Cases = [test], BaseUrl = server.Url };
 var run = await coordinator.StartAsync(package, server.Url);
 var none = new IdentitySession("none", AuthKind.None);
+using (var dataServer = new TestServer())
+using (var dataStore = new SqliteRunStore(Path.Combine(directory, "run-data")))
+    await RunDataTests.Run(new RunCoordinator(dataStore, new HttpTransport()), dataServer.Url, Check);
 var draft = PackageJson.Clone(test.Request);
 draft.Method = "PATCH"; draft.SendBody = true; draft.Body = "{\"number\":12}";
 draft.Query = [new() { Name = "tag", Value = "one" }, new() { Name = "tag", Value = "two & three" }, new() { Name = "omit", Value = "hidden", Required = true, Enabled = false }];
@@ -182,7 +193,13 @@ Check(GuidedActionBindings.Candidates(recoverySource, "create", cleanupRequest).
 await Reject(() => Task.Run(() => GuidedActionBindings.Resolve(cleanupRequest, recoverySource with { Attempts = [recoverySource.Attempts[1]] })), "plain-text-only source cannot become a guessed cleanup ID");
 try { ValueBindings.Resolve("{{case.create./id}}", null, run: recoverySource, selectedAttempts: new Dictionary<string, string> { ["create"] = "duplicate" }); throw new Exception("Expected readable response error"); }
 catch (InvalidOperationException ex) { Check(ex.Message.Contains("not JSON") && !ex.Message.Contains("UICC"), "invalid response JSON gives actionable diagnostics without echoing response data"); }
-if (args.Contains("--live-databases")) await LiveDatabaseTests.RunAsync(Check);
+await SearchTests.LocalAsync(Check);
+await SearchReadTests.Run(directory,Check);
+if (args.Contains("--live-databases"))
+{
+    await LiveDatabaseTests.RunAsync(Check);
+    await SearchTests.LiveAsync(directory,coordinator,Check);
+}
 await UnmodifiedValuesTests.RunAsync(Check, directory, server.Url);
 await LocalArchiveTests.RunAsync(Check, directory);
 await IdentityBindingTests.RunAsync(Check, Reject, directory, server);

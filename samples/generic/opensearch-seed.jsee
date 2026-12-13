@@ -1,0 +1,41 @@
+{
+  "schemaVersion": "1.9",
+  "id": "search-demo",
+  "title": "Index a disposable event and echo its ID",
+  "baseUrl": "http://localhost:5188",
+  "seeds": [
+    {
+      "kind": "openSearch",
+      "id": "events",
+      "connectionRef": "demo-search",
+      "title": "One recent event",
+      "tag": "demo-event",
+      "index": "demo-events-{{now|yyyyMM}}",
+      "ensureIndex": { "copyFrom": "demo-template", "aliases": ["demo-events"] },
+      "documents": [
+        { "id": "reading", "source": { "qty": 42, "device": { "name": "alpha" }, "dt": "{{now-5m}}", "timestamp": "{{now|epochMillis}}" } }
+      ],
+      "refresh": "true",
+      "verify": { "search": { "query": { "term": { "seed.keyword": "demo-event" } } }, "expectHits": 1 }
+    }
+  ],
+  "cases": [
+    {
+      "id": "read",
+      "title": "Echo the document identifier",
+      "seeds": ["events"],
+      "request": {
+        "url": "/echo",
+        "method": "POST",
+        "contentType": "application/json",
+        "sendBody": true,
+        "body": "{\"id\":\"{{data.events.reading._id}}\",\"index\":\"{{data.events._index}}\"}"
+      },
+      "assertions": [
+        { "kind": "status", "expected": "200" },
+        { "kind": "jsonEquals", "selector": "/id", "expected": "{{data.events.reading._id}}" },
+        { "kind": "jsonEquals", "selector": "/index", "expected": "{{data.events._index}}" }
+      ]
+    }
+  ]
+}

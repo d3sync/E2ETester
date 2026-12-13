@@ -129,7 +129,8 @@ public sealed class DatabaseExecutor : IDatabaseExecutor
                     if (await reader.IsDBNullAsync(i, token)) value = null;
                     else if (reader.GetFieldType(i) == typeof(string))
                     {
-                        using var textReader = reader.GetTextReader(i);
+                        // SQLite streaming asks for source-table metadata even for expressions with no table.
+                        using TextReader textReader = reader is SqliteDataReader ? new StringReader(reader.GetString(i)) : reader.GetTextReader(i);
                         var buffer = new char[16_385];
                         var length = await textReader.ReadBlockAsync(buffer.AsMemory(), token);
                         if (length > 16_384) truncated = true;
@@ -154,7 +155,8 @@ public sealed class DatabaseExecutor : IDatabaseExecutor
             // No explicit transaction or automatic retry is used for Query Studio.
         }
         catch (OperationCanceledException) { return Failure(callerToken.IsCancellationRequested ? "cancelled" : "timeout", "Database operation stopped; no request was retried."); }
-        catch (DbException) when (timeout.IsCancellationRequested) { return Failure(callerToken.IsCancellationRequested ? "cancelled" : "timeout", "Database operation stopped; no request was retried."); }
+        // SqlClient's command timer can expire before the linked cancellation timer.
+        catch (DbException ex) when (timeout.IsCancellationRequested || ex is SqlException { Number: -2 }) { return Failure(callerToken.IsCancellationRequested ? "cancelled" : "timeout", "Database operation stopped; no request was retried."); }
         catch (Exception ex) when (ex is DbException or ArgumentException or FormatException or InvalidOperationException or IOException or OverflowException)
         {
             return Failure("database_error", $"Database operation failed while {stage}. {DiagnosticCode(ex)} Check connection settings, database permissions and SQL dialect.");

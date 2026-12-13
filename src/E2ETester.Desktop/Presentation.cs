@@ -283,11 +283,11 @@ public sealed class CaseEditor : Observable
 
     public string OriginalBody => (resolvedOriginal ?? Baseline.Request).Body;
 
-    public void ApplyFixture(FixtureSelection selection)
+    public void ApplyFixture(FixtureSelection selection, TestRun? run = null)
 
     {
 
-        var resolved = ValueBindings.Request(Baseline.Request, selection);
+        var resolved = ValueBindings.Request(Baseline.Request, selection, run);
 
         Fixture = PackageJson.Clone(selection); resolvedOriginal = resolved;
 

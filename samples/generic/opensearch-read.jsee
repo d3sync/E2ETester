@@ -1,0 +1,122 @@
+{
+  "schemaVersion": "1.9",
+  "id": "search-read",
+  "title": "Read a recent event",
+  "baseUrl": "http://localhost:5188",
+  "searches": [
+    {
+      "id": "recent",
+      "connectionRef": "demo-search",
+      "index": "demo-events",
+      "body": {
+        "query": {
+          "term": {
+            "seed.keyword": "demo-event"
+          }
+        },
+        "sort": [
+          {
+            "dt": "desc"
+          }
+        ]
+      },
+      "timeoutSeconds": 10,
+      "hitLimit": 10
+    },
+    {
+      "id": "by-id",
+      "connectionRef": "demo-search",
+      "index": "demo-events-*",
+      "body": {
+        "query": {
+          "ids": {
+            "values": [
+              "{{data.reading._id}}"
+            ]
+          }
+        },
+        "aggs": {
+          "sumQty": {
+            "sum": {
+              "field": "qty"
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "absent",
+      "connectionRef": "demo-search",
+      "index": "demo-events",
+      "body": {
+        "query": {
+          "term": {
+            "seed.keyword": "demo-absent"
+          }
+        }
+      }
+    }
+  ],
+  "data": [
+    {
+      "id": "reading",
+      "kind": "fixture",
+      "title": "One reading",
+      "searchId": "recent",
+      "select": "single"
+    }
+  ],
+  "cases": [
+    {
+      "id": "read",
+      "title": "Echo the device name and verify the reading",
+      "request": {
+        "method": "POST",
+        "url": "/echo",
+        "sendBody": true,
+        "contentType": "application/json",
+        "body": "{\"name\": \"{{data.reading./_source/device/name}}\", \"qty\": \"{{data.reading.qty}}\"}"
+      },
+      "assertions": [
+        {
+          "kind": "status",
+          "expected": "200"
+        },
+        {
+          "kind": "jsonEquals",
+          "selector": "/name",
+          "expected": "\"alpha\""
+        }
+      ],
+      "searchChecks": [
+        {
+          "searchId": "by-id",
+          "kind": "hitExists",
+          "pollTimeoutSeconds": 3,
+          "pollIntervalMilliseconds": 200
+        },
+        {
+          "searchId": "by-id",
+          "kind": "hitCount",
+          "expectedJson": "1"
+        },
+        {
+          "searchId": "by-id",
+          "kind": "valueEquals",
+          "pointer": "/_source/device/name",
+          "expectedJson": "\"alpha\""
+        },
+        {
+          "searchId": "by-id",
+          "kind": "valueEquals",
+          "pointer": "/aggregations/sumQty/value",
+          "expectedJson": "{{data.reading.qty}}"
+        },
+        {
+          "searchId": "absent",
+          "kind": "hitAbsent"
+        }
+      ]
+    }
+  ]
+}

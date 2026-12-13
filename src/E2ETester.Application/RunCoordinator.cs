@@ -17,6 +17,7 @@ public sealed partial class RunCoordinator(IRunStore store, IHttpTransport trans
             throw new InvalidDataException("Base URL must be HTTP(S) without credentials, query parameters or fragments.");
         var run = new TestRun
         {
+            Data = package.Data?.Select(d => new DataRevision(d.Id, 0, d.Select, RunData.Fingerprint(package,d))).ToList(),
             Package = PackageJson.Clone(package), BaseUrl = baseUrl,
             PackageHash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(PackageJson.Write(PackageJson.Clone(package)))))
         };
@@ -48,6 +49,10 @@ public sealed partial class RunCoordinator(IRunStore store, IHttpTransport trans
                     if (attempt.DatabasePlans.FirstOrDefault(p => p.Check.Id == interrupted.CheckId) is { } plan) interrupted = interrupted with { Assessment = DatabaseQueries.Assess(plan.Check, interrupted) };
                     attempt.DatabaseEvidence[i] = interrupted;
                 }
+            if (attempt.SearchEvidence is {} searchHistory)
+                for (int i=0;i<searchHistory.Count;i++)
+                    if (searchHistory[i].Result.ErrorCode=="running")
+                        searchHistory[i]=searchHistory[i] with { Result=searchHistory[i].Result with { ErrorCode="interrupted",Error="Search interrupted and not replayed." }, Assessment=null };
             Recalculate(attempt);
         }
         await store.SaveAsync(run);
@@ -108,9 +113,12 @@ public sealed partial class RunCoordinator(IRunStore store, IHttpTransport trans
             if(applicabilityIssues?.Count>0 && !bypassPrerequisites) throw new InvalidOperationException("This case does not apply: " + string.Join(" ",applicabilityIssues));
             if (Prerequisites(run.Package.Cases, run.Attempts, baseline, draft.IdentityRef, identity, fixture, run.Package.Queries, preparationConfirmed, bypassPrerequisites).FirstOrDefault() is { } blocker)
                 throw new InvalidOperationException(blocker.Message);
+            SeedPlans.Require(run, baseline);
+            var dataSources = RunData.Needs(run.Package, baseline with { Request = draft, Assertions = assertions })
+                .Union(RunData.Needs(run.Package, baseline)).ToDictionary(id => id, id => RunData.Require(run, id).Revision);
             if (baseline.Kind == TestStepKind.SwaggerAuthentication)
             {
-                var auth = new Attempt { ExecutionId = executionId, CaseId = baseline.Id, CaseTitle = baseline.Title,
+                var auth = new Attempt { DataSources = dataSources.Count == 0 ? null : dataSources, ExecutionId = executionId, CaseId = baseline.Id, CaseTitle = baseline.Title,
                     IdentityAlias = identity.Alias, AuthKind = identity.Kind,
                     Request = PackageJson.Clone(new RequestDefinition { Url = baseline.Request.Url, IdentityRef = identity.Alias }),
                     Checks = [new("authentication-token", true, Verdict.Pass, "Bearer token available", "Token supplied", "No API request sent. Token availability only; the next remote-IP request validates server access.")] };
@@ -118,7 +126,7 @@ public sealed partial class RunCoordinator(IRunStore store, IHttpTransport trans
                 if (bypassPrerequisites) auth.Changes.Add(new("execution.prerequisites", "Normal flow requirements", "Tester explicitly chose Run anyway; authentication availability still verified."));
                 run.Attempts.Add(auth);
                 try { await store.SaveAsync(run); } catch { run.Attempts.Remove(auth); throw; }
-                auth.State = AttemptState.Completed; auth.FinishedAt = DateTimeOffset.UtcNow; Recalculate(auth);
+                auth.State = AttemptState.Completed; auth.FinishedAt = DateTimeOffset.UtcNow; Recalculate(auth); RunData.Invalidate(run, baseline.Id);
                 await store.SaveAsync(run); return auth;
             }
             if (baseline.FixtureQueryId.Length > 0 && fixture is not null) _ = DatabaseQueries.SelectFixture(fixture.Evidence, fixture.RowIndex);
@@ -127,14 +135,20 @@ public sealed partial class RunCoordinator(IRunStore store, IHttpTransport trans
             var resolvedBaseline = bypassPrerequisites || fixture is null && ValueBindings.RequiresFixture(baseline.Request)
                 ? PackageJson.Clone(baseline.Request) : ValueBindings.Request(baseline.Request, fixture, run);
             var frozenAssertions = PackageJson.Clone(assertions);
-            PackageJson.Validate(new TestPackage { SchemaVersion = run.Package.SchemaVersion, Queries = run.Package.Queries, Cases = [new TestCase { Request = frozen, Assertions = frozenAssertions, FixtureQueryId = baseline.FixtureQueryId, FixtureRequired = baseline.FixtureRequired, DatabaseChecks = baseline.DatabaseChecks }] });
+            foreach (var assertion in frozenAssertions)
+                assertion.Expected = RunData.Expected(assertion.Expected, run, assertion.Kind is CheckKind.BodyContains or CheckKind.HeaderEquals);
+            var checks = PackageJson.Clone(baseline.DatabaseChecks);
+            foreach (var check in checks) check.ExpectedJson = RunData.Expected(check.ExpectedJson, run);
+            // The complete dependency graph was validated at run start. Only validate resolved inputs here.
+            var validationQueries = run.Package.SchemaVersion == "1.9" ? run.Package.Queries.Select(q => q with { Parameters = [] }).ToList() : run.Package.Queries;
+            PackageJson.Validate(new TestPackage { SchemaVersion = run.Package.SchemaVersion, Queries = validationQueries, Cases = [new TestCase { Request = frozen, Assertions = frozenAssertions, FixtureQueryId = baseline.FixtureQueryId, FixtureRequired = baseline.FixtureRequired, DatabaseChecks = checks }] });
             if (identity.Alias != frozen.IdentityRef) throw new InvalidOperationException("Select the identity required by this request.");
             if (identity.Kind != AuthKind.None && string.IsNullOrWhiteSpace(identity.Secret)) throw new InvalidOperationException($"Identity '{identity.Alias}' has no token. Choose the identity you signed in with in Auth, or sign in for this identity.");
             if (identity.Kind != AuthKind.None && frozen.Headers.Any(f => f.Enabled && f.Name.Equals(identity.Kind == AuthKind.Bearer ? "Authorization" : identity.HeaderName, StringComparison.OrdinalIgnoreCase)))
                 throw new InvalidOperationException("The identity and request both set the authentication header. Disable the manual header or select no authentication.");
             var url = RequestUrls.Resolve(run.BaseUrl, frozen);
             var safeRequest = PackageJson.Clone(frozen);
-            var plans = baseline.DatabaseChecks.Select(check =>
+            var plans = checks.Select(check =>
             {
                 var query = PackageJson.Clone(run.Package.Queries.Single(q => q.Id == check.QueryId));
                 var safeCheck = PackageJson.Clone(check);
@@ -144,11 +158,12 @@ public sealed partial class RunCoordinator(IRunStore store, IHttpTransport trans
             {
                 ExecutionId = executionId,
                 CaptureSources = frozen.CaptureSources,
+                DataSources = dataSources.Count == 0 ? null : dataSources,
                 CaseId = baseline.Id, CaseTitle = baseline.Title,
                 IdentityAlias = identity.Alias, AuthKind = identity.Kind, VerifiedIdentity = identity.Verified, EffectiveUrl = url.AbsoluteUri, Request = safeRequest,
                 Changes = Differences(PackageJson.Clone(resolvedBaseline), safeRequest),
                 Assertions = frozenAssertions,
-                Fixture = fixture, DatabasePlans = plans
+                Fixture = fixture, DatabasePlans = plans, SearchPlans=SearchReads.Plans(run,baseline)
             };
             if(applicabilityIssues?.Count>0) attempt.Changes.Add(new("execution.applicability",string.Join(" ",applicabilityIssues),"Tester explicitly chose Run anyway; expected results unchanged."));
             if (bypassPrerequisites) attempt.Changes.Add(new("execution.prerequisites", "Normal flow requirements", "Tester explicitly chose Run anyway; prior-case prerequisites bypassed. Available response source IDs are recorded in captureSources."));
@@ -162,6 +177,7 @@ public sealed partial class RunCoordinator(IRunStore store, IHttpTransport trans
             attempt.State = response.ErrorCode == "cancelled" ? AttemptState.Cancelled : AttemptState.Completed;
             Recalculate(attempt);
             attempt.FinishedAt = DateTimeOffset.UtcNow;
+            if (attempt.State == AttemptState.Completed) RunData.Invalidate(run, baseline.Id);
             await store.SaveAsync(run);
             return attempt;
         }

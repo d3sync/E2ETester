@@ -1,5 +1,38 @@
 # Changelog
 
+## 0.9.0
+
+### Run data
+
+- Added reusable run fixtures, automatic selection, explicit choices, reloads and revision history to desktop, MCP and CLI.
+- Added package schema 1.9 and report schema 1.12. Saved query parameters can use JWT claims and run data. Assertions, database checks and preparation can use typed fixture values.
+- Fixed a SQLite crash while reading text expressions without a source table.
+
+### Database seeding
+
+- Added reviewed database seeds to package 1.9 and cleanup evidence to report 1.12. Generated keys are available to later steps and requests.
+- Added Windows-protected recovery, conflict handling, per-connection write permission, MCP approvals and CLI `--allow-seeding`. See [Database seeds](docs/seeding.md).
+
+### OpenSearch seeding
+
+- Added local [OpenSearch connections and document seeding](docs/opensearch.md) to desktop, MCP and CLI with package 1.9 and report 1.12.
+- Added create-only bulk indexing, dated index setup, per-document evidence, restart recovery and selected leftover removal. Cleanup retains indices and aliases.
+- Added a disposable single-node OpenSearch service to the provider suites. Use `-AgentTests` for the MCP restart and CLI checks.
+
+### Saved searches
+
+- Added [saved OpenSearch reads](docs/opensearch.md#saved-searches) to package 1.9. Use hits as shared fixtures or verify hit counts, existence, absence and JSON values after a request.
+- Added search evidence to report 1.12, a desktop search editor and the MCP `run_saved_search` tool. Reads use separate permissions and work with seeding disabled.
+
+### Recovery and fixes
+
+- Classified SQL Server command timeouts consistently when the driver reaches its deadline first.
+- Fixed CLI selection before seed execution and dependency tracking for saved seed queries. Truncated results now block every fixture policy.
+- Added keyed SQL join updates and multi-row insert-select recovery. Cleanup uses recorded primary keys and checks for external edits.
+- Improved recovery for interrupted operations and missing OpenSearch indices. A missing protected journal entry blocks finish.
+- Added seed outputs and usage to Run data, connection guidance for search fixtures and field-specific search expectation errors.
+- Fixed garbled separators and ellipses in the desktop readiness messages.
+
 ## 0.8.6
 
 - One execution bar beside Send request: Next case, Previous, Run anyway, Cancel and Variation; the footer keeps View report, Export report and Finish run. Next case is highlighted once the selected case has been tested, Finish run once every case has.

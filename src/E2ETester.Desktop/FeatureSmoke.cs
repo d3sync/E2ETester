@@ -271,6 +271,8 @@ internal static class FeatureSmoke
         await model.Send.RunAsync();
         model.Next.Execute(null);
         if (model.ReadinessState != "Ready") throw new InvalidOperationException("After the sign-in step passes, the validation case must be ready: " + model.ReadinessText);
+        if (!model.ReadinessText.EndsWith("No preparation needed \u00B7 ready to send", StringComparison.Ordinal))
+            throw new InvalidOperationException("Unexpected readiness separator: " + model.ReadinessText);
     }
     // View preferences: open sections and the last reviewer survive a restart, and a corrupt file falls back to defaults.
     private static async Task CheckUiPreferencesAsync(MainWindow owner)

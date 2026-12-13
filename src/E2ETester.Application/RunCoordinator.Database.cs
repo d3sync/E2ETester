@@ -6,22 +6,32 @@ public sealed partial class RunCoordinator
 {
     public static void Recalculate(Attempt attempt)
     {
-        attempt.Checks.RemoveAll(c => c.Id.StartsWith("db:", StringComparison.Ordinal));
+        attempt.Checks.RemoveAll(c => c.Id.StartsWith("db:", StringComparison.Ordinal) || attempt.SearchPlans!=null && c.Id.StartsWith("search:",StringComparison.Ordinal));
         foreach (var plan in attempt.DatabasePlans)
         {
             var result = attempt.DatabaseEvidence.LastOrDefault(e => e.CheckId == plan.Check.Id)?.Assessment;
             attempt.Checks.Add(result ?? new CheckResult("db:" + plan.Check.Id, plan.Check.Required, Verdict.Inconclusive, plan.Check.ExpectedJson, "Pending", "Database verification has not run."));
         }
+        foreach (var plan in attempt.SearchPlans ?? [])
+        {
+            var evidence=attempt.SearchEvidence?.LastOrDefault(e=>e.CheckId==plan.Check.Id);
+            attempt.Checks.Add(evidence?.Assessment ?? SearchReads.Assess(plan.Check,evidence ?? new(plan.Search,new())));
+        }
         attempt.Verdict = Outcomes.Evaluate(attempt.Checks);
         if (attempt.Response?.ErrorCode is not null && attempt.Verdict != Verdict.Fail) attempt.Verdict = Verdict.Inconclusive;
     }
 
-    public async Task VerifyDatabaseAsync(TestRun run, Attempt attempt, DatabaseQueries queries, IReadOnlyList<DatabaseConnectionProfile> connections, CancellationToken cancellationToken)
+    public async Task VerifyDatabaseAsync(TestRun run, Attempt attempt, DatabaseQueries queries, IReadOnlyList<DatabaseConnectionProfile> connections, CancellationToken cancellationToken, Func<string, Task<IdentitySession>>? identity = null, SearchReads? searches = null)
     {
         if (!await execution.WaitAsync(0, cancellationToken)) throw new InvalidOperationException("An operation is already running.");
         try
         {
             EnsureCanAttach(run, attempt);
+            if (attempt.SearchPlans is { Count: > 0 } plans)
+            {
+                if (searches==null) throw new InvalidOperationException("Search verification is not configured.");
+                foreach (var plan in plans) searches.Authorize(plan.Search);
+            }
             foreach (var plan in attempt.DatabasePlans)
             {
                 var polling = System.Diagnostics.Stopwatch.StartNew();
@@ -37,7 +47,11 @@ public sealed partial class RunCoordinator
                 {
                     var connection = connections.SingleOrDefault(c => c.Alias == plan.Query.ConnectionRef) ?? throw new InvalidOperationException("The required database connection profile is not configured.");
                     evidence = await queries.ExecuteAsync(plan.Query, connection, budget.Token, attempt.Fixture,
-                        attempt.Response is { Truncated: false, ErrorCode: null } ? attempt.Response.Body : null);
+                        attempt.Response is { Truncated: false, ErrorCode: null } ? attempt.Response.Body : null, run with
+                        {
+                            Data = attempt.DataSources?.Select(pair => run.Data!.Single(d => d.Id == pair.Key && d.Revision == pair.Value)
+                                with { State = "resolved" }).ToList()
+                        }, identity);
                 }
                 catch (Exception ex) when (ex is InvalidOperationException or InvalidDataException or System.Text.Json.JsonException)
                 {
@@ -56,6 +70,8 @@ public sealed partial class RunCoordinator
                 } while (!budget.IsCancellationRequested);
                 if (cancellationToken.IsCancellationRequested) break;
             }
+            if (attempt.SearchPlans is { Count: > 0 })
+                await VerifySearchesAsync(run,attempt,searches!,cancellationToken,identity);
         }
         finally { execution.Release(); }
     }

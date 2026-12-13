@@ -1,0 +1,66 @@
+x-pxc: &pxc
+  image: percona/percona-xtradb-cluster@sha256:ab605507a861dd695984ac0a986c063d948e3e90a1380e7a59282834b9bfdb7e
+  environment: &env
+    CLUSTER_NAME: e2e-validation
+    MYSQL_ROOT_PASSWORD: ${E2E_VALIDATION_PASSWORD:?}
+    PERCONA_TELEMETRY_DISABLE: "1"
+  ports: ["127.0.0.1::3306"]
+  volumes:
+    - "${E2E_CERT_DIR:?}:/etc/mysql/certs:ro"
+  entrypoint:
+    - /bin/bash
+    - -ec
+    - |
+      cat >>/etc/mysql/node.cnf <<'CONFIG'
+
+      [mysqld]
+      pxc-strict-mode=ENFORCING
+      pxc-encrypt-cluster-traffic=ON
+      ssl-ca=/etc/mysql/certs/ca.pem
+      ssl-cert=/etc/mysql/certs/server.pem
+      ssl-key=/etc/mysql/certs/key.pem
+      innodb-buffer-pool-size=128M
+      skip-name-resolve=ON
+      CONFIG
+      exec /entrypoint.sh mysqld
+  healthcheck:
+    test: ["CMD-SHELL", "MYSQL_PWD=$$MYSQL_ROOT_PASSWORD mysql -h127.0.0.1 -uroot -Nse 'SHOW STATUS LIKE \"wsrep_local_state_comment\"' | grep -q Synced"]
+    interval: 3s
+    timeout: 5s
+    retries: 60
+services:
+  first: *pxc
+  second:
+    <<: *pxc
+    depends_on:
+      first: {condition: service_healthy}
+    environment:
+      <<: *env
+      CLUSTER_JOIN: first
+  third:
+    <<: *pxc
+    depends_on:
+      second: {condition: service_healthy}
+    environment:
+      <<: *env
+      CLUSTER_JOIN: first
+  secure:
+    image: opensearchproject/opensearch@sha256:adfa61f85025d06b4aeb562e7e74fde7e31c437039c93c3862c17e9acebd6c7c
+    ports: ["127.0.0.1::9200"]
+    environment:
+      discovery.type: single-node
+      cluster.name: e2e-secure
+      OPENSEARCH_INITIAL_ADMIN_PASSWORD: ${E2E_VALIDATION_PASSWORD:?}
+      OPENSEARCH_JAVA_OPTS: "-Xms512m -Xmx512m"
+      plugins.security.ssl.http.pemcert_filepath: validation.pem
+      plugins.security.ssl.http.pemkey_filepath: validation-key.pem
+      plugins.security.ssl.http.pemtrustedcas_filepath: validation-ca.pem
+    volumes:
+      - "${E2E_CERT_DIR:?}/server.pem:/usr/share/opensearch/config/validation.pem:ro"
+      - "${E2E_CERT_DIR:?}/key.pem:/usr/share/opensearch/config/validation-key.pem:ro"
+      - "${E2E_CERT_DIR:?}/ca.pem:/usr/share/opensearch/config/validation-ca.pem:ro"
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS --cacert config/validation-ca.pem -u admin:$$OPENSEARCH_INITIAL_ADMIN_PASSWORD https://localhost:9200/ >/dev/null"]
+      interval: 3s
+      timeout: 5s
+      retries: 50

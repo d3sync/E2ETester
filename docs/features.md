@@ -1,5 +1,13 @@
 # Feature overview
 
+[Saved searches](opensearch.md#saved-searches) populate run fixtures and check downstream results. Polling repeats only the search. Use **Tools → Saved searches and checks** to edit a package before starting its run.
+
+[OpenSearch seeding](opensearch.md) creates tagged documents in a reviewed index. Use **Tools → OpenSearch connections** to configure trust and writable names. Review the final IDs in **Seeds**.
+
+[Database seeds](seeding.md) create linked rows or temporarily change several columns. Review the destination and values before applying. Restore changes by recorded key. Parameterized insert-select and keyed join updates require explicit cleanup.
+
+[Run data](run-data.md) lets several cases reuse the same database row. Inspect the selected values and revision history in **Tools → Run data**.
+
 | Area | Available |
 | --- | --- |
 | Guided tests | Sequential cases with PASS/FAIL/INCONCLUSIVE status badges, custom variations, editable defaults, required/optional fields, parameter/header deletion |

@@ -7,19 +7,25 @@ using E2ETester.Core;
 namespace E2ETester.Infrastructure;
 
 public sealed record AgentIdentity(string Alias, AuthKind Kind, string SecretEnvironmentVariable, string HeaderName = "Authorization", string Prefix = "", BrowserLoginSettings? Browser = null);
-public sealed record AgentDatabase(string Alias, DatabaseProvider Provider, string ConnectionEnvironmentVariable, bool AllowPreparation = false);
+public sealed record AgentDatabase(string Alias, DatabaseProvider Provider, string ConnectionEnvironmentVariable, bool AllowPreparation = false, bool AllowSeeding = false);
 public sealed record AgentConfiguration
 {
     public string Workspace { get; init; } = "";
     public List<string> AllowedBaseUrls { get; init; } = [];
+    public bool AllowSeeding { get; init; }
+    public List<string> ApprovedSeeds { get; init; } = [];
+    public List<string> ProtectedHosts { get; init; } = [];
     public bool AllowHttp { get; init; }
     public bool AllowAuthoring { get; init; }
+    public bool AllowSavedSearches { get; init; }
+    public List<SearchDefinition> SavedSearches { get; init; } = [];
     public bool AllowSavedQueries { get; init; }
     public bool AllowInteractiveLogin { get; init; }
     public bool AllowPreparation { get; init; }
     public List<PreparationPlan> ApprovedPreparations { get; init; } = [];
     public List<QueryDefinition> SavedQueries { get; init; } = [];
     public List<AgentIdentity> Identities { get; init; } = [];
+    public List<SearchConnection> SearchConnections { get; init; } = [];
     public List<AgentDatabase> Databases { get; init; } = [];
 }
 public sealed record PreparedExecution(string Id, string RunId, string CaseId, string Revision, TestCase Case, FixtureSelection? Fixture, string State = "prepared");
@@ -27,6 +33,7 @@ public sealed record PreparedExecution(string Id, string RunId, string CaseId, s
 public sealed partial class AgentWorkspace : IAsyncDisposable
 {
     private readonly AgentConfiguration configuration;
+    internal bool CleanupManualCaseSeeds { get; init; }
     private readonly SqliteRunStore store;
     private readonly RunCoordinator coordinator;
     private readonly SemaphoreSlim commands = new(1, 1);
@@ -40,7 +47,7 @@ public sealed partial class AgentWorkspace : IAsyncDisposable
             if (!Uri.TryCreate(value, UriKind.Absolute, out var uri) || uri.Scheme is not ("http" or "https") || uri.UserInfo.Length > 0 || uri.Query.Length > 0 || uri.Fragment.Length > 0) throw new InvalidDataException("Allowed targets must be HTTP(S) base URLs without credentials.");
         this.configuration = configuration; store = new(configuration.Workspace); coordinator = new(store, new HttpTransport());
     }
-    public object Capabilities() => new { configuration.AllowHttp, configuration.AllowAuthoring, configuration.AllowSavedQueries, configuration.AllowInteractiveLogin, preparation = configuration.AllowPreparation && OperatingSystem.IsWindows(), configuration.AllowedBaseUrls, queries = PackageJson.Clone(new TestPackage { Queries = configuration.SavedQueries }).Queries, identities = configuration.Identities.Select(i => new { i.Alias, i.Kind, browser = i.Browser is not null, available = i.Browser is not null ? browserSessions.TryGetValue(i.Alias, out var session) && !session.RequiresLogin : !string.IsNullOrEmpty(EnvironmentValue(i.SecretEnvironmentVariable)) }), authentication = "Interactive login uses the user's browser only when host configuration allows it. Identity configuration stays local; request evidence includes captured headers and values." };
+    public object Capabilities() => new { configuration.AllowSavedSearches, configuration.AllowSeeding, configuration.AllowHttp, configuration.AllowAuthoring, configuration.AllowSavedQueries, configuration.AllowInteractiveLogin, preparation = configuration.AllowPreparation && OperatingSystem.IsWindows(), configuration.AllowedBaseUrls, queries = PackageJson.Clone(new TestPackage { Queries = configuration.SavedQueries }).Queries, identities = configuration.Identities.Select(i => new { i.Alias, i.Kind, browser = i.Browser is not null, available = i.Browser is not null ? browserSessions.TryGetValue(i.Alias, out var session) && !session.RequiresLogin : !string.IsNullOrEmpty(EnvironmentValue(i.SecretEnvironmentVariable)) }), authentication = "Interactive login uses the user's browser only when host configuration allows it. Identity configuration stays local; request evidence includes captured headers and values." };
     private void Idle() { if (active.Values.Any(v => !v.Task.IsCompleted)) throw new InvalidOperationException("operation_running: inspect or cancel the active operation first."); }
     private void Target(Uri uri)
     {
@@ -64,7 +71,7 @@ public sealed partial class AgentWorkspace : IAsyncDisposable
         return new(alias, profile.Kind, secret, profile.HeaderName, profile.Prefix);
     }
     private IEnumerable<string> Secrets() => configuration.Identities.Select(i => EnvironmentValue(i.SecretEnvironmentVariable) ?? "").Concat(configuration.Databases.Select(d => EnvironmentValue(d.ConnectionEnvironmentVariable) ?? ""));
-    private static string Revision(TestRun run) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(PackageJson.Write(new { run.Package, run.PreparationLog, attempts = run.Attempts.Select(a => new { a.Id, a.State, a.Verdict }) }))));
+    private static string Revision(TestRun run) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(PackageJson.Write(new { run.Package, run.PreparationLog, run.Data, run.SeedEvents, attempts = run.Attempts.Select(a => new { a.Id, a.State, a.Verdict }) }))));
     public Task<IReadOnlyList<RunSummary>> ListRunsAsync(int offset = 0) => store.ListAsync(offset);
     public async Task RecordExecutionIssueAsync(string runId,string caseId,string message)
     {
@@ -85,7 +92,9 @@ public sealed partial class AgentWorkspace : IAsyncDisposable
     public async Task<TestRun> StartAsync(string packageJson, string baseUrl)
     {
         await commands.WaitAsync();
-        try { Idle(); if (!configuration.AllowHttp) throw new InvalidOperationException("http_not_permitted"); Target(new Uri(baseUrl)); var package = PackageJson.Import(packageJson); return await coordinator.StartAsync(PackageJson.Clone(package), baseUrl); }
+        try { Idle(); if (!configuration.AllowHttp) throw new InvalidOperationException("http_not_permitted"); Target(new Uri(baseUrl)); var package = PackageJson.Import(packageJson); var run = await coordinator.StartAsync(PackageJson.Clone(package), baseUrl);
+            await DataEngine(run).ResolveAsync(RunData.StartIds(package));
+            return run; }
         finally { commands.Release(); }
     }
     public async Task<object> PrepareAsync(string runId, string caseId, string? draftJson = null, string? fixtureEvidenceId = null, int rowIndex = 0)
@@ -98,6 +107,8 @@ public sealed partial class AgentWorkspace : IAsyncDisposable
             if (run.FinishedAt is not null) throw new InvalidOperationException("run_finished");
             var test = PackageJson.Clone(run.Package.Cases.Single(c => c.Id == caseId));
             if (draftJson is not null) { if (!configuration.AllowAuthoring) throw new InvalidOperationException("authoring_not_permitted"); test = test with { Request = PackageJson.Read<RequestDefinition>(draftJson) }; }
+            await RequireSeedsAsync(run,test);
+            await ResolveCaseAsync(run, test);
             FixtureSelection? fixture = null;
             if (fixtureEvidenceId is not null) fixture = DatabaseQueries.SelectFixture(PackageJson.Read<QueryEvidence>(await store.LoadOperationAsync("query:" + fixtureEvidenceId) ?? throw new InvalidDataException("fixture_not_found")), rowIndex);
             var request = ValueBindings.Request(test.Request, fixture, run); Target(RequestUrls.Resolve(run.BaseUrl, request));
@@ -125,6 +136,9 @@ public sealed partial class AgentWorkspace : IAsyncDisposable
             var identity = await Identity(p.Case.Request.IdentityRef);
             var applicability=await IdentityBindings.ApplicabilityAsync(p.Case,Identity);
             if(applicability.Count>0)throw new InvalidOperationException("Case applicability mismatch: "+string.Join(" ",applicability)+". Review in the desktop; automated overrides are not enabled.");
+            foreach (var check in p.Case.SearchChecks ?? [])
+                SearchAllowed(run.Package.Searches!.Single(s=>s.Id==check.SearchId));
+            await RequireSeedsAsync(run,p.Case);
             await EnsureEnvironmentAsync(run, p.Case, identity);
             await SavePreparation(p with { State = "dispatched" });
             var cancel = new CancellationTokenSource();
@@ -135,6 +149,7 @@ public sealed partial class AgentWorkspace : IAsyncDisposable
                 try
                 {
                     await coordinator.ExecuteAsync(run, run.Package.Cases.Single(c => c.Id == p.CaseId), p.Case.Request, p.Case.Assertions, identity, cancel.Token, p.Fixture, p.Id, preparationConfirmed: true, applicabilityConfirmed: true);
+                    if (p.Case.Seeds?.Count > 0 && p.Case.DatabaseChecks.Count == 0 && p.Case.SearchChecks is not { Count: > 0 }) await RestoreAllAsync(run,false,default,p.Case,CleanupManualCaseSeeds);
                     await SavePreparation(p with { State = "finished" });
                 }
                 catch { try { await SavePreparation(p with { State = "failed_or_interrupted" }); } catch { /* Durable dispatch prevents retry even when storage fails. */ } }
@@ -208,7 +223,7 @@ public sealed partial class AgentWorkspace : IAsyncDisposable
         }
         finally { commands.Release(); }
     }
-    private IReadOnlyList<DatabaseConnectionProfile> Databases() => configuration.Databases.Select(d => new DatabaseConnectionProfile(d.Alias, d.Provider, EnvironmentValue(d.ConnectionEnvironmentVariable) ?? "", true)).ToList();
+    private IReadOnlyList<DatabaseConnectionProfile> Databases() => configuration.Databases.Select(d => new DatabaseConnectionProfile(d.Alias, d.Provider, EnvironmentValue(d.ConnectionEnvironmentVariable) ?? "", !d.AllowSeeding)).ToList();
     private void QueryAllowed(QueryDefinition query) { if (!configuration.AllowSavedQueries || !configuration.SavedQueries.Any(q => q.Id == query.Id && DatabaseQueries.Fingerprint(q) == DatabaseQueries.Fingerprint(query))) throw new InvalidOperationException("query_not_permitted"); }
     public async Task<QueryEvidence> QueryAsync(string runId, string queryId, CancellationToken token = default)
     {
@@ -216,7 +231,7 @@ public sealed partial class AgentWorkspace : IAsyncDisposable
         try
         {
             Idle(); var run = await GetRunAsync(runId); var query = run.Package.Queries.Single(q => q.Id == queryId); QueryAllowed(query);
-            var result = await new DatabaseQueries(new DatabaseExecutor()).ExecuteAsync(query, Databases().Single(d => d.Alias == query.ConnectionRef), token);
+            var result = await new DatabaseQueries(new DatabaseExecutor()).ExecuteAsync(query, Databases().Single(d => d.Alias == query.ConnectionRef), token, run: run, identity: Identity);
             await store.SaveOperationAsync("query:" + result.Id, PackageJson.Write(result)); return result;
         }
         finally { commands.Release(); }
@@ -224,13 +239,17 @@ public sealed partial class AgentWorkspace : IAsyncDisposable
     public async Task VerifyAsync(string runId, string attemptId, CancellationToken token)
     {
         await commands.WaitAsync(token);
-        try { Idle(); var run = await GetRunAsync(runId); var attempt = run.Attempts.Single(a => a.Id == attemptId); foreach (var plan in attempt.DatabasePlans) QueryAllowed(plan.Query); await coordinator.VerifyDatabaseAsync(run, attempt, new DatabaseQueries(new DatabaseExecutor()), Databases(), token); }
+        try { Idle(); var run = await GetRunAsync(runId); var attempt = run.Attempts.Single(a => a.Id == attemptId); foreach (var plan in attempt.DatabasePlans) QueryAllowed(plan.Query); await coordinator.VerifyDatabaseAsync(run, attempt, new DatabaseQueries(new DatabaseExecutor()), Databases(), token, Identity, Searches());
+            var test = run.Package.Cases.Single(c => c.Id == attempt.CaseId);
+            if (test.Seeds?.Count > 0 && run.Attempts.Last(a => a.CaseId == attempt.CaseId).Id == attemptId)
+                await RestoreAllAsync(run,false,default,test,CleanupManualCaseSeeds);
+        }
         finally { commands.Release(); }
     }
-    public async Task FinishAsync(string runId)
+    public async Task FinishAsync(string runId,bool includeManual = false)
     {
         await commands.WaitAsync();
-        try { Idle(); var run = await GetRunAsync(runId); await RestoreEnvironmentCoreAsync(run, default); run.FinishedAt ??= DateTimeOffset.UtcNow; await coordinator.SaveAsync(run); }
+        try { Idle(); var run = await GetRunAsync(runId); await RestoreAllAsync(run,false,default,includeManual:includeManual); run.FinishedAt ??= DateTimeOffset.UtcNow; await coordinator.SaveAsync(run); }
         finally { commands.Release(); }
     }
     public async Task AssessAsync(string runId, string attemptId, string reviewer, Verdict verdict, string reason)

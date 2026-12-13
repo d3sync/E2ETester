@@ -17,7 +17,7 @@ public sealed partial class MainViewModel
     public AsyncCommand PrepareCase { get; private set; } = null!;
     public AsyncCommand RestorePreparation { get; private set; } = null!;
     public ActionCommand ConfigurePreparation { get; private set; } = null!;
-    public bool HasPendingPreparation => preparationRecoveryUnreadable || preparations.Any(p => p.Status != "restored");
+    public bool HasPendingPreparation => seedPending || preparationRecoveryUnreadable || preparations.Any(p => p.Status != "restored");
     public bool HasCasePreparation => SelectedCase?.Baseline.Preparation is not null;
     public string PreparationStatus => preparationRecoveryUnreadable ? "Preparation recovery could not be read. Restore access to the workspace before continuing."
         : preparations.Any(p => p.Status != "restored") ? "Prepared changes are active. Sign in again if required. Restore changes before finishing."
@@ -28,6 +28,11 @@ public sealed partial class MainViewModel
         preparationStore = new(Path.Combine(workspace, "Preparation"));
         try { preparations = Task.Run(() => preparationStore.LoadAsync<List<PreparationRecovery>>()).GetAwaiter().GetResult() ?? []; }
         catch { preparationRecoveryUnreadable = true; }
+        try { seedPending = Task.Run(() => new SeedWorkspace(workspace).LoadAsync()).GetAwaiter().GetResult().Any(r => r.Pending); }
+        catch { preparationRecoveryUnreadable = true; }
+        OpenSearchSetup = Command(() => SearchSetupAsync(null));
+        OpenSeeds = Command(SeedsAsync, () => !Database.Busy);
+        AddSeed = Command(AuthorSeedAsync, () => CanAuthor);
         ReviewTesterSetup = Command(ReviewTesterSetupAsync, () => !Database.Busy);
         ConfigurePreparation = new(() =>
         {
@@ -36,7 +41,7 @@ public sealed partial class MainViewModel
             if (dialog.ShowDialog() == true) { SelectedCase.Baseline.Preparation = dialog.Plan; Changed(nameof(PreparationStatus)); RefreshCommands(); }
         }, () => !Busy && run is null && SelectedCase is not null && !HasPendingPreparation);
         PrepareCase = Command(PrepareCaseAsync, () => SelectedCase?.Baseline.Preparation is not null && run?.FinishedAt is null);
-        RestorePreparation = Command(RestorePreparationsAsync, () => preparations.Any(p => p.Status != "restored"));
+        RestorePreparation = Command(() => RestoreChangesAsync(true), () => HasPendingPreparation);
     }
     private Window? PreparationOwner() => System.Windows.Application.Current.Windows.OfType<MainWindow>().FirstOrDefault(w => w.DataContext == this);
     private Task PersistPreparations() => preparationStore.SaveAsync(preparations);
@@ -72,6 +77,7 @@ public sealed partial class MainViewModel
     private async Task PrepareCaseAsync()
     {
         if (preparationRecoveryUnreadable) throw new InvalidOperationException(PreparationStatus);
+        await ResolveSelectedDataAsync();
         var selected = SelectedCase!;
         var plan = PackageJson.Clone(selected.Baseline.Preparation!);
         if (SelectedIdentity is { } ready && await CanReusePermissionIdentity(plan, ready))
@@ -115,13 +121,13 @@ public sealed partial class MainViewModel
         (owner.PreparationLog ??= []).Add(Preparations.Audit(entry, Identities.Select(i => i.Secret)) with { Status = outcome ?? entry.Status });
         await coordinator.SaveAsync(owner);
     }
-    private async Task RestorePreparationsAsync()
+    private async Task RestorePreparationsAsync(DateTimeOffset? after = null)
     {
         if (preparationRecoveryUnreadable) throw new InvalidOperationException(PreparationStatus);
         var wasBusy = Busy; Busy = true;
         try
         {
-            foreach (var entry in preparations.Where(p => p.Status != "restored").Reverse())
+            foreach (var entry in preparations.Where(p => p.Status != "restored" && (after == null || p.StartedAt > after)).Reverse())
             {
                 try { await Preparations.RestoreAsync(entry, Target(entry), PersistPreparations, default); }
                 catch { await AuditPreparation(entry, "restoration_failed"); throw; }
@@ -146,6 +152,7 @@ public sealed partial class MainViewModel
         if (preparations.Any(p => p.Status == "pending")) throw new InvalidOperationException("Resolve pending preparation changes with Restore changes before sending.");
         if (SelectedCase?.Baseline.Preparation is not { } plan) return;
         await IdentityBindings.CheckSameAccountAsync(plan,identity,ResolveSetupIdentity);
+        var selectedTemplate = plan;
         plan = await ResolvePreparation(plan);
         if (PermissionIdentity.IsPermissionPlan(plan))
         {
@@ -154,7 +161,7 @@ public sealed partial class MainViewModel
         }
         var entry = preparations.LastOrDefault(p => p.Status == "applied" && p.PackageId == package.Id && p.CaseId == SelectedCase.Baseline.Id && p.BaseUrl == BaseUrl);
         if (entry is null) throw new InvalidOperationException("Select Prepare before sending this case.");
-        if (PackageJson.Write(plan with { ValueJson = entry.Plan.ValueJson }) != PackageJson.Write(entry.Plan))
+        if (!RunData.MatchesPreparation(selectedTemplate with { KeyJson = plan.KeyJson }, entry.Plan, run))
             throw new InvalidOperationException("Preparation configuration changed. Restore changes and prepare again before sending.");
         CheckPreparedIdentity(entry, identity);
     }

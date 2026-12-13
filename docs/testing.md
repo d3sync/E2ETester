@@ -12,6 +12,16 @@ python tools/test_browser_restart.py src/E2ETester.Desktop/bin/Release/net10.0-w
 
 The console suite exercises real loopback HTTP, signed synthetic OIDC, SQLite, value retention and Windows profile protection. `Test-Databases.ps1` adds Docker-based provider checks. No real credentials or external services are needed.
 
+## Cluster and recovery validation
+
+Use Windows, PowerShell 7.4 or newer with `Start-ThreadJob`, the .NET 10 SDK and Docker Desktop running Linux containers. Run `./Test-Resilience.ps1` for both suites, or select `-PerconaOnly` or `-SearchOnly`. The script builds the integration project, creates a unique Compose project and publishes random loopback ports. It generates short-lived test certificates and passwords, then removes the containers, volumes and certificate files on exit. It makes no system trust-store changes.
+
+- **Percona XtraDB Cluster** uses three members with strict mode and encrypted replication. The suite checks three server UUIDs, a shared cluster UUID, primary status, synchronization and readiness before running the database seed tests.
+- **Lost commit response** uses a loopback TCP relay on one connection. After the protected journal records `committing`, the relay discards the next server response and resets the client connection. The test checks for one replicated row on each node, an uncertain audit, blocked dispatch and no automatic replay. It reloads the run and performs explicit key-based recovery, then checks all nodes again. This exercises the committed-but-unacknowledged outcome.
+- **Secured OpenSearch** uses the security plugin, basic authentication, a temporary HTTPS certificate and a loopback service for its signed revocation list. The suite checks untrusted certificates, a valid pin, custom CA trust, a hostname mismatch and anonymous rejection. A dedicated reader must be denied a write and successfully search the alias. Administrative credentials are confined to disposable setup and seed validation.
+
+## Desktop smoke tests
+
 The desktop accepts `--smoke=<png>` and runs in a temporary workspace. `--exercise` and `--database-exercise` need the local demo API on port 5188 (`tests/E2ETester.IntegrationTests --serve`, or `Start-Tester.ps1 -Demo`). It writes screenshots, `.bindings.log`, and `.error.txt` on failure. Useful modes:
 
 | Flag | Coverage |

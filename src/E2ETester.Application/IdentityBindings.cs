@@ -7,6 +7,9 @@ namespace E2ETester.Application;
 public static class IdentityBindings
 {
     private static readonly Regex Binding=new(@"^\{\{identity\.([^{}.]+)\.([^{}]+)\}\}$",RegexOptions.CultureInvariant);
+    public static IEnumerable<string> QueryAliases(IEnumerable<QueryDefinition> queries) =>
+        queries.SelectMany(q => q.Parameters).Select(p => Binding.Match(p.Value)).Where(m => m.Success).Select(m => m.Groups[1].Value);
+
     public static IEnumerable<string> References(TestCase test)
     {
         yield return test.Request.IdentityRef;
@@ -34,6 +37,7 @@ public static class IdentityBindings
         if(scalar.ValueKind!=JsonValueKind.String)return null;
         var text=scalar.GetString()!;
         if(!text.Contains("{{"))return null;
+        if (RunData.IsBinding(text)) return null;
         var match=Binding.Match(text);
         if(!match.Success)throw new InvalidDataException("Use a complete JSON string: {{identity.alias.claim}} for a preparation key.");
         if(plan.Kind!=PreparationKind.DatabaseValue)throw new InvalidDataException("Identity key bindings apply to database preparations.");
@@ -57,9 +61,11 @@ public static class IdentityBindings
         catch(Exception ex) when(ex is FormatException or JsonException or ArgumentOutOfRangeException)
         { throw new InvalidOperationException($"Identity '{identity.Alias}' does not contain a readable JWT. Sign in before resolving account claims."); }
     }
-    public static async Task<PreparationPlan> ResolveAsync(PreparationPlan source,Func<string,Task<IdentitySession>> identity)
+    public static async Task<PreparationPlan> ResolveAsync(PreparationPlan source,Func<string,Task<IdentitySession>> identity,TestRun? run = null)
     {
         var plan=PackageJson.Clone(source);
+        plan.KeyJson = RunData.Expected(plan.KeyJson, run);
+        plan.ValueJson = RunData.Expected(plan.ValueJson, run);
         if(KeyBinding(source) is {} binding)plan.KeyJson=Claim(await identity(binding.Alias),binding.Claim).GetRawText();
         return plan;
     }

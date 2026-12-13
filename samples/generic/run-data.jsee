@@ -1,0 +1,127 @@
+{
+  "schemaVersion": "1.9",
+  "id": "run-data-demo",
+  "revision": 1,
+  "title": "Reuse a local fixture",
+  "description": "Resolve one row and verify the echoed values.",
+  "baseUrl": "http://localhost:5188",
+  "cases": [
+    {
+      "id": "db-round-trip",
+      "parentId": null,
+      "title": "01 \u00b7 Verify an API result against the database",
+      "instructions": "Connect demo-sqlite. Send the request. Verify the database.",
+      "request": {
+        "method": "POST",
+        "url": "/echo",
+        "query": [],
+        "headers": [],
+        "body": "{\n  \"id\": \"{{data.item.id}}\",\n  \"name\": \"{{data.item.name}}\"\n}",
+        "contentType": "application/json",
+        "sendBody": true,
+        "bodySensitive": false,
+        "timeoutSeconds": 30,
+        "identityRef": "none"
+      },
+      "assertions": [
+        {
+          "id": "26f16ee8152d469db9baf6a9f02b8a39",
+          "kind": "status",
+          "selector": "",
+          "expected": "200",
+          "required": true
+        },
+        {
+          "id": "echo-id",
+          "kind": "jsonEquals",
+          "selector": "/id",
+          "expected": "{{data.item.id}}",
+          "required": true
+        }
+      ],
+      "databaseChecks": [
+        {
+          "id": "verify-name",
+          "queryId": "demo-verify",
+          "kind": "scalarEquals",
+          "column": "name",
+          "expectedJson": "{{data.item.name}}",
+          "required": true
+        }
+      ]
+    },
+    {
+      "id": "reuse",
+      "title": "Read the same item again",
+      "request": {
+        "method": "POST",
+        "url": "/echo",
+        "query": [],
+        "headers": [],
+        "body": "{\n  \"id\": \"{{data.item.id}}\",\n  \"name\": \"{{data.item.name}}\"\n}",
+        "contentType": "application/json",
+        "sendBody": true,
+        "bodySensitive": false,
+        "timeoutSeconds": 30,
+        "identityRef": "none"
+      },
+      "assertions": [
+        {
+          "id": "26f16ee8152d469db9baf6a9f02b8a39",
+          "kind": "status",
+          "selector": "",
+          "expected": "200",
+          "required": true
+        },
+        {
+          "id": "echo-id",
+          "kind": "jsonEquals",
+          "selector": "/id",
+          "expected": "{{data.item.id}}",
+          "required": true
+        }
+      ]
+    }
+  ],
+  "queries": [
+    {
+      "id": "demo-fixtures",
+      "title": "Choose a demo fixture",
+      "connectionRef": "demo-sqlite",
+      "provider": "sqlite",
+      "sql": "SELECT id, name, enabled FROM demo_fixture ORDER BY id",
+      "parameters": [],
+      "sensitiveColumns": [],
+      "timeoutSeconds": 30,
+      "rowLimit": 1000
+    },
+    {
+      "id": "demo-verify",
+      "title": "Verify returned ID in database",
+      "connectionRef": "demo-sqlite",
+      "provider": "sqlite",
+      "sql": "SELECT name FROM demo_fixture WHERE id = @id",
+      "parameters": [
+        {
+          "name": "id",
+          "type": "int64",
+          "value": "{{response./id}}",
+          "isNull": false,
+          "sensitive": false
+        }
+      ],
+      "sensitiveColumns": [],
+      "timeoutSeconds": 30,
+      "rowLimit": 1000
+    }
+  ],
+  "data": [
+    {
+      "id": "item",
+      "kind": "fixture",
+      "title": "First demo item",
+      "queryId": "demo-fixtures",
+      "select": "first"
+    }
+  ]
+}

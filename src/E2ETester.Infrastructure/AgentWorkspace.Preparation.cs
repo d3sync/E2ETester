@@ -71,7 +71,8 @@ public sealed partial class AgentWorkspace
             if (plan.RequireFreshLogin && plan.Kind == PreparationKind.ApiValue && new[] { plan.CaptureRequest.IdentityRef, plan.UpdateRequest.IdentityRef }.Contains(test.Request.IdentityRef)) throw new InvalidOperationException("preparation_not_permitted");
             var identity = await Identity(test.Request.IdentityRef);
             var template=plan;
-            plan=await IdentityBindings.ResolveAsync(plan,Identity);
+            await ResolveCaseAsync(run, test);
+            plan=await IdentityBindings.ResolveAsync(plan,Identity,run);
             if (PermissionIdentity.Matches(plan, identity))
             {
                 try { await IdentityBindings.CheckSameAccountAsync(template,identity,Identity); return new { operationId, state = "identity_ready", identityRef = identity.Alias }; }
@@ -96,16 +97,22 @@ public sealed partial class AgentWorkspace
         }
         finally { commands.Release(); }
     }
-    public async Task RestoreEnvironmentAsync(string runId, CancellationToken token)
+    public async Task RestoreEnvironmentAsync(string runId, CancellationToken token, bool includeSeeds = true)
     {
         await commands.WaitAsync(token);
-        try { Idle(); await RestoreEnvironmentCoreAsync(await GetRunAsync(runId), token); }
+        try
+        {
+            Idle();
+            var run = await GetRunAsync(runId);
+            if (includeSeeds) await RestoreAllAsync(run,true,token);
+            else await RestoreEnvironmentCoreAsync(run,token);
+        }
         finally { commands.Release(); }
     }
-    private async Task RestoreEnvironmentCoreAsync(TestRun run, CancellationToken token)
+    private async Task RestoreEnvironmentCoreAsync(TestRun run, CancellationToken token, DateTimeOffset? after = null)
     {
         var entries = await EnvironmentEntries();
-        foreach (var item in entries.Where(e => e.RunId == run.Id && e.Recovery.Status != "restored").Reverse())
+        foreach (var item in entries.Where(e => e.RunId == run.Id && e.Recovery.Status != "restored" && (after == null || e.Recovery.StartedAt > after)).Reverse())
         {
             var entry = item.Recovery;
             try { await Preparations.RestoreAsync(entry, EnvironmentTarget(entry), () => SaveEnvironment(entries), token); }
@@ -122,7 +129,7 @@ public sealed partial class AgentWorkspace
         if (pending.Any(e => e != match)) throw new InvalidOperationException("restoration_required");
         if (test.Preparation is null) return;
         await IdentityBindings.CheckSameAccountAsync(test.Preparation,identity,Identity);
-        test = test with { Preparation = await IdentityBindings.ResolveAsync(test.Preparation,Identity) };
+        test = test with { Preparation = await IdentityBindings.ResolveAsync(test.Preparation,Identity,run) };
         if (PermissionIdentity.IsPermissionPlan(test.Preparation))
         {
             if (PermissionIdentity.Matches(test.Preparation, identity)) return;

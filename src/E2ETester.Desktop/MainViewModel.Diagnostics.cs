@@ -69,7 +69,7 @@ public sealed partial class MainViewModel
         Busy = true;
         try
         {
-            await RestorePreparationsAsync();
+            await RestoreChangesAsync(false);
             if (HasPendingPreparation) throw new InvalidOperationException("Restore all prepared changes before changing version.");
             await SaveDraftExplicitlyAsync();
             var backups = System.IO.Path.Combine(workspacePath, "Backups");

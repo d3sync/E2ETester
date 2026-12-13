@@ -1,0 +1,55 @@
+{
+  "schemaVersion": "1.9",
+  "id": "seed-demo",
+  "title": "Review and clean up a disposable item",
+  "baseUrl": "http://localhost:5188",
+  "seeds": [
+    {
+      "id": "example",
+      "title": "One disposable item",
+      "kind": "database",
+      "connectionRef": "demo-sqlite",
+      "provider": "sqlite",
+      "tag": "demo-seed",
+      "steps": [
+        {
+          "id": "item",
+          "op": "insert",
+          "table": "demo_fixture",
+          "values": {
+            "name": "demo-seed",
+            "enabled": 1
+          },
+          "generatedKey": "id"
+        }
+      ]
+    }
+  ],
+  "cases": [
+    {
+      "id": "read",
+      "title": "Echo the generated key",
+      "seeds": [
+        "example"
+      ],
+      "request": {
+        "url": "/echo",
+        "method": "POST",
+        "body": "{\"id\":\"{{data.example.item.id}}\"}",
+        "contentType": "application/json",
+        "sendBody": true
+      },
+      "assertions": [
+        {
+          "kind": "status",
+          "expected": "200"
+        },
+        {
+          "kind": "jsonEquals",
+          "selector": "/id",
+          "expected": "{{data.example.item.id}}"
+        }
+      ]
+    }
+  ]
+}

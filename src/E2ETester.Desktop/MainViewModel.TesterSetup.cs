@@ -8,7 +8,7 @@ public sealed partial class MainViewModel
     public AsyncCommand ReviewTesterSetup { get; private set; }=null!;
     internal Task<IdentitySession> ResolveSetupIdentity(string alias) => (Identities.SingleOrDefault(i=>i.Alias==alias)
         ?? throw new InvalidOperationException("Sign in as source identity '"+alias+"' before reviewing tester setup.")).ResolveAsync(default);
-    internal Task<PreparationPlan> ResolvePreparation(PreparationPlan plan)=>IdentityBindings.ResolveAsync(plan,ResolveSetupIdentity);
+    internal Task<PreparationPlan> ResolvePreparation(PreparationPlan plan)=>IdentityBindings.ResolveAsync(plan,ResolveSetupIdentity,run);
     internal async Task<string> TesterSetupPreviewAsync()
     {
         var text=new StringBuilder("Read-only tester setup review\n\nJWT claims are supplied values, not independently verified identity. No permission changes or API calls are made by this review. Database preparations resolve exactly one row.\n\n");

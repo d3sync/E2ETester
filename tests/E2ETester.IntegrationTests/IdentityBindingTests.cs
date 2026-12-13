@@ -12,6 +12,13 @@ internal static class IdentityBindingTests
         string Jwt(string user,int permissions,int group=1,int hours=1)=>"e30."+Convert.ToBase64String(Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new { userid=user,permissions,groupid=group,accountKey=42,exp=DateTimeOffset.UtcNow.AddHours(hours).ToUnixTimeSeconds() }))).TrimEnd('=').Replace('+','-').Replace('/','_')+".test";
         var owner=new IdentitySession("cloud-user",AuthKind.Bearer,Jwt("user-b",15));var role=new IdentitySession("cloud-reader",AuthKind.Bearer,Jwt("user-b",4));
         Task<IdentitySession> Identity(string name)=>Task.FromResult(name==owner.Alias?owner:role);
+        var queryRun = new TestRun { Package = new() { SchemaVersion="1.9" } };
+        var claimQuery = new QueryDefinition { Sql="SELECT @id AS result", Parameters=[new() { Name="id",Type=ParameterType.Int64,Value="{{identity.cloud-user.accountKey}}" }] };
+        var claimDb = Path.Combine(directory, "claim.db");
+        using (var db = new SqliteConnection("Data Source="+claimDb)) db.Open();
+        var claimResult = await new DatabaseQueries(new DatabaseExecutor()).ExecuteAsync(claimQuery,
+            new("local-db",DatabaseProvider.Sqlite,"Data Source="+claimDb),default,run:queryRun,identity:Identity);
+        check(claimResult.Result.Rows.Single()["result"].GetInt32()==42 && claimResult.Query.Parameters[0].Value=="42","JWT claims bind to typed saved query parameters");
         var template=new PreparationPlan { Provider=DatabaseProvider.Sqlite,ConnectionRef="admin",Table="accounts",KeyColumn="ID",KeyJson="\"{{identity.cloud-user.userid}}\"",ValueColumn="permissions",ValueJson="4",RequireFreshLogin=true,JwtClaim="permissions" };
         var resolved=await IdentityBindings.ResolveAsync(template,Identity);
         check(resolved.KeyJson=="\"user-b\""&&template.KeyJson.Contains("{{"),"Claim binding resolves the current tester without modifying the reusable template");

@@ -21,7 +21,7 @@ public sealed class DatabaseQueries(IDatabaseExecutor executor)
 
     public static string Fingerprint(QueryDefinition query) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(PackageJson.Write(query))));
 
-    public async Task<QueryEvidence> ExecuteAsync(QueryDefinition definition, DatabaseConnectionProfile profile, CancellationToken token, FixtureSelection? fixture = null, string? responseBody = null)
+    public async Task<QueryEvidence> ExecuteAsync(QueryDefinition definition, DatabaseConnectionProfile profile, CancellationToken token, FixtureSelection? fixture = null, string? responseBody = null, TestRun? run = null, Func<string, Task<IdentitySession>>? identity = null)
     {
         Validate(definition);
         if (profile.Alias != definition.ConnectionRef || profile.Provider != definition.Provider) throw new InvalidOperationException("Select the connection alias and provider required by this query.");
@@ -31,7 +31,10 @@ public sealed class DatabaseQueries(IDatabaseExecutor executor)
             if (p.IsNull) continue;
             if (p.Value.StartsWith("{{", StringComparison.Ordinal))
             {
-                var cell = ValueBindings.Resolve(p.Value, fixture, responseBody);
+                var claim = System.Text.RegularExpressions.Regex.Match(p.Value, @"^\{\{identity\.([^{}.]+)\.([^{}]+)\}\}$");
+                var cell = claim.Success && run?.Package.SchemaVersion == "1.9" && identity is not null
+                    ? IdentityBindings.Claim(await identity(claim.Groups[1].Value), claim.Groups[2].Value)
+                    : ValueBindings.Resolve(p.Value, fixture, responseBody, run?.Package.SchemaVersion == "1.9" ? run : null);
                 p.IsNull = cell.ValueKind == JsonValueKind.Null;
                 p.Value = ValueBindings.Text(cell);
             }

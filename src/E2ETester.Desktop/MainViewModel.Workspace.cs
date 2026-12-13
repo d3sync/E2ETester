@@ -50,7 +50,7 @@ public sealed partial class MainViewModel
             if (run is not null) throw new InvalidOperationException("Start a new run before switching environments.");
             BaseUrl = saved.BaseUrl; Identities.Clear(); Identities.Add(new());
             foreach (var i in saved.Identities) Identities.Add(new() { Alias = i.Alias, Kind = i.Kind, Secret = i.Secret, HeaderName = i.HeaderName, Prefix = i.Prefix, Authority = i.Authority, ClientId = i.ClientId, Scope = i.Scope, RedirectUri = i.RedirectUri, ExpectedSubject = i.ExpectedSubject, AutomaticRefresh = i.AutomaticRefresh, AllowLocalHttp = i.AllowLocalHttp });
-            Database.Connections.Clear(); foreach (var d in saved.Databases) Database.Connections.Add(new() { Alias = d.Alias, Provider = d.Provider, ConnectionString = d.ConnectionString, ReadOnlyCredentialsConfirmed = d.ReadOnlyCredentialsConfirmed });
+            Database.Connections.Clear(); foreach (var d in saved.Databases) Database.Connections.Add(new() { Alias = d.Alias, Provider = d.Provider, ConnectionString = d.ConnectionString, AllowSeeding = d.AllowSeeding, ReadOnlyCredentialsConfirmed = d.ReadOnlyCredentialsConfirmed });
             SelectedIdentity = Identities.FirstOrDefault(i => i.Alias == SelectedCase?.IdentityRef) ?? Identities[0];
             Database.SelectedConnection = Database.Connections.FirstOrDefault(c => c.Alias == Database.Draft.ConnectionRef);
             Message = "Environment restored locally. Valid remembered identities can be reused.";
@@ -62,7 +62,7 @@ public sealed partial class MainViewModel
             Message = "Saved environment removed. In-memory tokens remain until forgotten or the app closes.";
         });
         SaveLibrary = Command(async () => { await store.SavePackageAsync(SuiteDefaults.Ensure(CurrentPackage()), Identities.Select(i => i.Secret)); await SaveDraftExplicitlyAsync(); await RefreshWorkspaceAsync(); Message = "A package snapshot with all entered values was added to your library."; });
-        LoadLibrary = Command(async () => { if (SelectedLibrary is null) return; await SaveDraftAsync(); var p = await store.LoadPackageAsync(SelectedLibrary.Id); if (p is not null) LoadPackage(IsPlayground ? p : SuiteDefaults.Ensure(p)); Message = "Library package opened as a new session. Nothing has run."; });
+        LoadLibrary = Command(async () => { if (SelectedLibrary is null) return; await SaveDraftAsync(); var p = await store.LoadPackageAsync(SelectedLibrary.Id); if (p is not null) LoadPackage(IsPlayground ? p : SuiteDefaults.Ensure(p)); Message = "Library package opened as a new session."; if (p!=null) await ResolveOpenedCaseAsync(); });
         BackupWorkspace = Command(async () =>
         {
             var dialog = new SaveFileDialog { Filter = "Workspace backup|*.db", FileName = "e2e-backup-" + DateTime.Now.ToString("yyyyMMdd-HHmmss") + ".db" };

@@ -35,6 +35,7 @@ public static partial class Reports
                 foreach (var check in attempt.Checks) text.AppendLine($"  {check.Verdict}: {check.Message} | expected {check.Expected} | actual {check.Actual}");
                 if (attempt.Response is not null) text.AppendLine(RequestDiagnostics.Describe(attempt)).AppendLine("Response:").AppendLine(attempt.Response.Body);
                 else text.AppendLine("No HTTP response (authentication-only or interrupted step).");
+                if (attempt.SearchEvidence != null) text.AppendLine("Search evidence").AppendLine(PackageJson.Write(attempt.SearchEvidence));
                 if (attempt.DatabaseEvidence.Count > 0) text.AppendLine("Database evidence:").AppendLine(PackageJson.Write(attempt.DatabaseEvidence));
                 foreach (var assessment in attempt.ManualAssessments) text.AppendLine($"Manual assessment: {assessment.Verdict} · {assessment.Reviewer} · {assessment.Reason}");
             }
